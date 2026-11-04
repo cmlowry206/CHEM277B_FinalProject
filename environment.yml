@@ -1,0 +1,12 @@
+name: kits
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - numpy
+  - nibabel
+  - matplotlib
+  - jupyterlab
+  - pip:
+      - huggingface_hub
