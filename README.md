@@ -21,6 +21,12 @@ Activate it:
 conda activate kits
 ```
 
+Update environment with latest environment.yml file:
+
+```bash
+conda env update -f environment.yml --prune
+```
+
 ### 3. Download the dataset
 
 Download a subset of the KiTS23 dataset directly from Hugging Face.
@@ -59,7 +65,16 @@ Each CT image has a matching segmentation mask with the same filename.
 
 **Note:** The `data/` directory is included in `.gitignore`. Dataset files are stored locally and are not pushed to GitHub. Each team member should run the download script independently.
 
-### 5. Dependencies
+### 5. Running
+
+The python/ directory has python scripts for running the unet model and processing the images. To run:
+
+`python python/run.py`
+
+The script will process all the images in the data/ folder with a 80/20 split for training and validation.
+
+
+### 6. Dependencies
 
 The initial Conda environment includes:
 
