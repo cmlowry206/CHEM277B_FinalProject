@@ -1,2 +1,8 @@
 # Dataset files
 /data/
+
+# python runtime cache
+python/__pycache__/
+
+# unet artifact - might want to keep this, not sure what it is...
+unet.keras
