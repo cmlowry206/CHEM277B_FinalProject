@@ -1,0 +1,244 @@
+"""Written with help from AI"""
+
+from pathlib import Path
+
+import numpy as np
+import nibabel as nib
+import tensorflow as tf
+import matplotlib.pyplot as plt
+
+from tools_edits_v1 import preprocess_slice
+
+
+# Predict a complete 3D segmentation volume
+def predict_volume(model, vol):
+    """
+    Predict segmentation for every axial slice in a CT volume.
+
+    Parameters
+    ----------
+    model : tf.keras.Model
+        Trained four-class segmentation model.
+    vol : np.ndarray
+        CT volume with shape (Z, H, W).
+
+    Returns
+    -------
+    np.ndarray
+        Predicted integer labels with shape (Z, H, W).
+    """
+    depth, height, width = vol.shape
+
+    # Allocate output volume with original dimensions
+    prediction = np.zeros((depth, height, width), dtype=np.uint8)
+
+    for z in range(depth):
+        # Same preprocessing used during training
+        x = preprocess_slice(vol, z)
+
+        # Add batch dimension: (1, 256, 256, 3)
+        x = x[None, ...]
+
+        # Predict four probabilities per pixel
+        probabilities = model(x, training=False)[0]
+
+        # Resize probabilities to original image dimensions
+        probabilities = tf.image.resize(
+            probabilities,
+            (height, width),
+            method="bilinear"
+        )
+
+        # Convert probabilities into class labels
+        prediction[z] = tf.argmax(
+            probabilities, axis=-1
+        ).numpy().astype(np.uint8)
+
+    return prediction
+
+
+# Calculate Dice for each foreground class
+def dice_per_class(y_true, y_pred):
+    """
+    Calculate 3D Dice for kidney, tumor, and cyst.
+
+    Returns NaN if a class is absent from both volumes.
+    """
+    if y_true.shape != y_pred.shape:
+        raise ValueError("Ground truth and prediction shapes must match.")
+
+    scores = {}
+
+    class_names = {
+        1: "kidney",
+        2: "tumor",
+        3: "cyst"
+    }
+
+    for label, name in class_names.items():
+        true_mask = (y_true == label)
+        pred_mask = (y_pred == label)
+
+        n_true = np.count_nonzero(true_mask)
+        n_pred = np.count_nonzero(pred_mask)
+
+        if n_true + n_pred == 0:
+            scores[name] = np.nan
+        else:
+            intersection = np.count_nonzero(true_mask & pred_mask)
+            scores[name] = 2 * intersection / (n_true + n_pred)
+
+    valid_scores = [
+        score for score in scores.values()
+        if not np.isnan(score)
+    ]
+
+    scores["mean_foreground"] = (
+        float(np.mean(valid_scores)) if valid_scores else np.nan
+    )
+
+    return scores
+
+
+# Plot CT image with ground-truth and predicted overlays
+def plot_overlay(vol, y_true, y_pred, z):
+    """
+    Display an axial CT slice alongside its ground-truth
+    and predicted segmentation overlays.
+    """
+    if not (0 <= z < vol.shape[0]):
+        raise ValueError("Slice index is outside the volume.")
+
+    image = vol[z]
+
+    # Consistent class colors
+    colors = {
+        1: "lime",
+        2: "red",
+        3: "cyan"
+    }
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+
+    titles = ["CT image", "Ground truth", "Prediction"]
+    masks = [None, y_true[z], y_pred[z]]
+
+    for ax, title, mask in zip(axes, titles, masks):
+        ax.imshow(image, cmap="gray", vmin=-200, vmax=300)
+
+        if mask is not None:
+            for label, color in colors.items():
+                class_mask = np.ma.masked_where(
+                    mask != label,
+                    mask
+                )
+
+                ax.imshow(
+                    class_mask,
+                    cmap=plt.matplotlib.colors.ListedColormap([color]),
+                    alpha=0.4,
+                    interpolation="nearest",
+                    vmin=label - 0.5,
+                    vmax=label + 0.5
+                )
+
+        ax.set_title(f"{title} (slice {z})")
+        ax.axis("off")
+
+    plt.tight_layout()
+    plt.show()
+
+
+# Evaluate one patient
+def evaluate_scan(model, image_path, mask_path, plot=True):
+    """
+    Predict a full CT volume, calculate per-class Dice,
+    and optionally visualize one foreground-containing slice.
+    """
+    image_path = Path(image_path)
+    mask_path = Path(mask_path)
+
+    # Load original CT and segmentation volumes
+    vol = np.asanyarray(nib.load(str(image_path), mmap=True).dataobj)
+    y_true = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
+
+    # Predict complete 3D segmentation
+    y_pred = predict_volume(model, vol)
+
+    # Print voxel counts to see where the failure is happening
+    for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
+        print(f"{name}: GT voxels {np.count_nonzero(y_true == lab)}, pred voxels {np.count_nonzero(y_pred == lab)}")
+
+    # Calculate Dice scores
+    scores = dice_per_class(y_true, y_pred)
+
+    print(f"\nScan: {image_path.stem}")
+    for name, score in scores.items():
+        print(f"{name}: {score:.4f}")
+
+    if plot:
+        # Prefer a slice containing tumor, otherwise any foreground
+        tumor_slices = np.flatnonzero(np.any(y_true == 2, axis=(1, 2)))
+
+        if len(tumor_slices) > 0:
+            z = int(tumor_slices[len(tumor_slices) // 2])
+        else:
+            foreground_slices = np.flatnonzero(
+                np.any(y_true > 0, axis=(1, 2))
+            )
+
+            z = (
+                int(foreground_slices[len(foreground_slices) // 2])
+                if len(foreground_slices) > 0
+                else vol.shape[0] // 2
+            )
+
+        plot_overlay(vol, y_true, y_pred, z)
+
+    return scores
+
+
+if __name__ == "__main__":
+
+    from sklearn.model_selection import train_test_split
+    from tools_edits_v1 import prepare_files
+
+    # Reproduce the same patient split used during training
+    pairs = prepare_files(Path("data"), Path("data/nii_cache"))
+
+    # Compare 10-case and 20-case models on identical validation scans
+    val_ids = {"case_00008", "case_00001"}
+
+    train_pairs = [
+        pair for pair in pairs
+        if pair[0].stem not in val_ids
+    ]
+
+    val_pairs = [
+        pair for pair in pairs
+        if pair[0].stem in val_ids
+    ]
+
+    # Print case IDs for each split
+    print("Training cases:")
+    for image_path, _, _ in train_pairs:
+        print(Path(image_path).stem)
+
+    print("\nValidation cases:")
+    for image_path, _, _ in val_pairs:
+        print(Path(image_path).stem)
+
+    # Load the best trained model
+    model = tf.keras.models.load_model(
+        "unet_20cases.keras",
+        compile=False
+    )
+
+    # Evaluate both validation patients
+    for image_path, mask_path, _ in val_pairs:
+        scores = evaluate_scan(
+            model,
+            image_path,
+            mask_path,
+            plot=True
+        )

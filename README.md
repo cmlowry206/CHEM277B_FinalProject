@@ -73,6 +73,29 @@ The python/ directory has python scripts for running the unet model and processi
 
 The script will process all the images in the data/ folder with a 80/20 split for training and validation.
 
+### Running the Edited Baseline
+
+Download 20 cases:
+
+```bash
+python scripts/download_kits_subset.py --num-cases 20
+```
+
+From the repo root, train the model by running:
+
+```bash
+python baseline_edits/run_edits_v1.py
+```
+
+The checkpoint with lowest validation loss is saved as `unet_20cases.keras`.
+
+After training, run:
+```bash
+python baseline_edits/evaluate_baseline.py
+```
+
+This loads the saved model, generates predictions for each slice, and reconstructs full-volume masks. It calculates per-class Dice for each patient and mean foreground Dice. It also generates overlays comparing ground truth and predicted masks.
+
 
 ### 6. Dependencies
 
