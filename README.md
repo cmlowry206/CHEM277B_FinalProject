@@ -73,13 +73,27 @@ The python/ directory has python scripts for running the unet model and processi
 
 The script will process all the images in the data/ folder with a 80/20 split for training and validation.
 
-### Running the Edited Baseline
+### Running the edited baseline
 
-Download 20 cases:
+The edited baseline uses a 2.5D U-Net for multiclass segmentation of the KiTS23 dataset. It predicts four classes: background (0), kidney (1), tumor (2), and cyst (3).
+
+The model takes three neighboring axial CT slices as input and predicts the segmentation of the center slice.
+
+Download 20 cases (or more):
 
 ```bash
 python scripts/download_kits_subset.py --num-cases 20
 ```
+
+The splits.json file defines a fixed, reproducible split of the 489 labeled KiTS23 cases:
+
+Training: 391 patients (80%)
+
+Validation: 49 patients (10%)
+
+Testing: 49 patients (10%)
+
+The training and evaluation scripts automatically select the locally downloaded patients belonging to the appropriate split. This allows different model architectures to use consistent patient assignments.
 
 From the repo root, train the model by running:
 
@@ -87,15 +101,42 @@ From the repo root, train the model by running:
 python baseline_edits/run_edits_v1.py
 ```
 
-The checkpoint with lowest validation loss is saved as `unet_20cases.keras`.
+The training pipeline:
+
+Uses three neighboring axial CT slices as input, resized to 256 × 256.
+
+Clips CT intensities to −54 to 242 HU and normalizes them to [0, 1].
+
+Retains all foreground-containing training slices.
+
+Includes tumor-containing slices twice per epoch.
+
+Samples additional background-only slices at a ratio of 0.25 per foreground slice.
+
+Uses a combined sparse categorical cross-entropy and foreground Dice loss.
+
+Reports foreground Dice and IoU during training.
+
+Validation uses every slice without sampling.
+
+The model with the lowest validation loss is saved as `unet_shared_split.keras` in the current working directory.
 
 After training, run:
 ```bash
 python baseline_edits/evaluate_baseline.py
 ```
 
-This loads the saved model, generates predictions for each slice, and reconstructs full-volume masks. It calculates per-class Dice for each patient and mean foreground Dice. It also generates overlays comparing ground truth and predicted masks.
+This loads the saved checkpoint and generates predictions for complete CT volumes from the downloaded validation patients.
 
+The evaluation script reports:
+
+Per-class Dice for kidney, tumor, and cyst, plus mean foreground Dice.
+
+KiTS23 region Dice for kidney and masses, kidney mass, and tumor.
+
+Ground-truth and predicted voxel counts.
+
+Visual overlays comparing CT images, ground-truth masks, and predicted masks.
 
 ### 6. Dependencies
 
