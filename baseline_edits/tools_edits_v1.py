@@ -82,9 +82,10 @@ def preprocess_slice(vol, z):
     # Stack the three slices as channels
     x = np.stack(neighbors, axis=-1).astype(np.float32)
 
-    # Clip CT intensities and normalize to [0, 1]
-    x = np.clip(x, -1000, 1000)
-    x = (x + 1000.0) / 2000.0
+    # Clip CT intensities to the soft-tissue window and normalize to [0, 1]
+    # Specific values in HU units adapted from NVIDIA paper
+    x = np.clip(x, -54, 242)
+    x = (x + 54.0) / 296.0
 
     # Resize to model input dimensions
     x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
@@ -92,21 +93,32 @@ def preprocess_slice(vol, z):
     return x
 
 
-# Incorporate foreground-aware sampling by keeping every slice that has foreground, plus a smaller random sample of empty slices
-def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25):
+# Generate training and validation datasets with optional sampling
+# Training keeps all foreground slices, repeats tumor-containing slices,
+# and randomly selects a smaller number of background-only slices.
+# Validation uses every slice exactly once without sampling.
+def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_repeat=2, seed=42):
     """
-    Generate 2.5D image stacks and center-slice masks.
+    Generate 2.5D image stacks and center-slice segmentation masks.
 
-    Assumes volume shape (Z, H, W).
+    Assumes CT volumes have shape (Z, H, W).
 
-    Input:  (256, 256, 3)
-    Target: (256, 256, 1)
+    Input:  (256, 256, 3) float32
+    Target: (256, 256, 1) int32
 
-    When training=True, every slice containing foreground is used each epoch,
-    plus a fresh random sample of empty slices (neg_per_pos empty slices per
-    foreground slice). Validation always uses every slice.
+    When training=True:
+    - Keep every slice containing kidney, tumor, or cyst.
+    - Repeat tumor-containing slices tumor_repeat times per epoch.
+    - Sample neg_per_pos background-only slices per foreground slice.
+    - Shuffle the selected slices using a seeded random generator.
 
-    This function was written with AI tools
+    When training=False:
+    - Use every slice exactly once, without sampling or shuffling.
+
+    The seed makes sampling reproducible across runs while allowing
+    different background selections and slice orders each epoch.
+
+    Written with help from AI tools.
     """
 
     indices = [(i, z)
@@ -117,22 +129,43 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25):
         raise ValueError("No slices found")
 
     if training:
-        # One pass over the masks to find which slices contain foreground
+        # Identify slices containing foreground and tumor
         has_fg = []
+        has_tumor = []
+
         for _, mask_path, _ in pairs:
             seg = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
+
             has_fg.extend((seg > 0).any(axis=(1, 2)))
+            has_tumor.extend((seg == 2).any(axis=(1, 2)))
+
         has_fg = np.array(has_fg)
+        has_tumor = np.array(has_tumor)
 
         pos_idx = np.flatnonzero(has_fg)
         neg_idx = np.flatnonzero(~has_fg)
+        tumor_idx = np.flatnonzero(has_tumor)
+
         if len(pos_idx) == 0:
             raise ValueError("No slices with foreground found")
 
+        # Sample fewer background-only slices
         n_neg = min(int(neg_per_pos * len(pos_idx)), len(neg_idx))
-        n_samples = len(pos_idx) + n_neg
+
+        # Repeat tumor slices to increase their representation
+        n_extra_tumor = max(tumor_repeat - 1, 0) * len(tumor_idx)
+
+        n_samples = len(pos_idx) + n_neg + n_extra_tumor
+
+        print(f"Foreground slices: {len(pos_idx)}")
+        print(f"Tumor slices: {len(tumor_idx)}")
+        print(f"Extra tumor samples: {n_extra_tumor}")
+
     else:
         n_samples = len(indices)
+
+    # Seeded generator keeps random state between epochs
+    rng = np.random.default_rng(seed)
 
     def samples():
         images = [np.asanyarray(nib.load(str(p[0]), mmap=True).dataobj)
@@ -141,13 +174,28 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25):
         masks = [np.asanyarray(nib.load(str(p[1]), mmap=True).dataobj)
                  for p in pairs]
 
+
         if training:
-            rng = np.random.default_rng()
+
+            # Randomly select background-only slices
             chosen_neg = rng.choice(neg_idx, size=n_neg, replace=False)
-            order = np.concatenate([pos_idx, chosen_neg])
+
+            # Include all foreground slices, extra tumor slices,
+            # and sampled background-only slices
+            extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
+
+            order = np.concatenate([
+                pos_idx,
+                extra_tumor,
+                chosen_neg
+            ])
+
             rng.shuffle(order)
+
         else:
+            # Validation uses every slice exactly once
             order = np.arange(len(indices))
+
 
         for k in order:
             i, z = indices[k]

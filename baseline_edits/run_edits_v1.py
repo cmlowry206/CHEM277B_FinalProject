@@ -1,34 +1,58 @@
 from pathlib import Path
 import tensorflow as tf
-from sklearn.model_selection import train_test_split
 from tensorflow.keras.callbacks import ModelCheckpoint
 from tensorflow.keras.optimizers import Adamax
 from tools_edits_v1 import *
+import json
 
 # data directory to run
 data_dir = Path('data')
 # batch size is how many slices the model processes before it updates weights once
-batch_size = 2
+batch_size = 1
 epochs = 10
 
 # Saves the model with the lowest validation loss
-callbacks  = [ModelCheckpoint('unet_20cases.keras', monitor='val_loss', verbose = 1, save_best_only = True)]
+callbacks = [
+    ModelCheckpoint(
+        "unet_shared_split.keras",
+        monitor="val_loss",
+        verbose=1,
+        save_best_only=True
+    )
+]
 
 # Uncompress once to enable memory-mapped slice access; needs disk space.
 pairs = prepare_files(data_dir, data_dir / 'nii_cache')
 
-# Compare 10-case and 20-case models on identical validation scans
-val_ids = {"case_00008", "case_00001"}
+# Use splits.json for consistent splits across architectures
+# Syntax help from AI
 
+# Load the fixed patient splits
+with open("splits.json", "r") as f:
+    splits = json.load(f)
+
+train_ids = set(splits["train"])
+val_ids = set(splits["val"])
+
+# Select locally downloaded patients belonging to each split
 train_pairs = [
     pair for pair in pairs
-    if pair[0].stem not in val_ids
+    if pair[0].stem in train_ids
 ]
 
 val_pairs = [
     pair for pair in pairs
     if pair[0].stem in val_ids
 ]
+
+print("Training cases:", [p[0].stem for p in train_pairs])
+print("Validation cases:", [p[0].stem for p in val_pairs])
+
+assert train_pairs, "No training cases found."
+assert val_pairs, "No validation cases found."
+
+# Set random seed for reproducible training
+tf.keras.utils.set_random_seed(42)
 
 train_ds, n_train = make_dataset(train_pairs, training=True, batch_size=batch_size)
 val_ds, n_val = make_dataset(val_pairs, training=False, batch_size=batch_size)

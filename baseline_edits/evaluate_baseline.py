@@ -8,6 +8,7 @@ import tensorflow as tf
 import matplotlib.pyplot as plt
 
 from tools_edits_v1 import preprocess_slice
+import json
 
 
 # Predict a complete 3D segmentation volume
@@ -100,6 +101,40 @@ def dice_per_class(y_true, y_pred):
     return scores
 
 
+# Calculate Dice for the three KiTS23 evaluation regions
+def dice_kits23(y_true, y_pred):
+    """
+    Calculate 3D Dice for the three overlapping KiTS23 regions.
+
+    Returns NaN if a region is absent from both volumes.
+    """
+    if y_true.shape != y_pred.shape:
+        raise ValueError("Ground truth and prediction shapes must match.")
+
+    regions = {
+        "kidney_and_masses": [1, 2, 3],
+        "kidney_mass": [2, 3],
+        "tumor": [2]
+    }
+
+    scores = {}
+
+    for name, labels in regions.items():
+        true_mask = np.isin(y_true, labels)
+        pred_mask = np.isin(y_pred, labels)
+
+        n_true = np.count_nonzero(true_mask)
+        n_pred = np.count_nonzero(pred_mask)
+
+        if n_true + n_pred == 0:
+            scores[name] = np.nan
+        else:
+            intersection = np.count_nonzero(true_mask & pred_mask)
+            scores[name] = 2 * intersection / (n_true + n_pred)
+
+    return scores
+
+
 # Plot CT image with ground-truth and predicted overlays
 def plot_overlay(vol, y_true, y_pred, z):
     """
@@ -169,11 +204,20 @@ def evaluate_scan(model, image_path, mask_path, plot=True):
     for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
         print(f"{name}: GT voxels {np.count_nonzero(y_true == lab)}, pred voxels {np.count_nonzero(y_pred == lab)}")
 
-    # Calculate Dice scores
+    # Calculate per-class Dice scores
     scores = dice_per_class(y_true, y_pred)
 
+    # Calculate KiTS23 region-based Dice scores
+    kits_scores = dice_kits23(y_true, y_pred)
+
     print(f"\nScan: {image_path.stem}")
+
+    print("\nPer-class Dice:")
     for name, score in scores.items():
+        print(f"{name}: {score:.4f}")
+
+    print("\nKiTS23 region Dice:")
+    for name, score in kits_scores.items():
         print(f"{name}: {score:.4f}")
 
     if plot:
@@ -200,41 +244,34 @@ def evaluate_scan(model, image_path, mask_path, plot=True):
 
 if __name__ == "__main__":
 
-    from sklearn.model_selection import train_test_split
     from tools_edits_v1 import prepare_files
 
-    # Reproduce the same patient split used during training
+    # Load downloaded cases
     pairs = prepare_files(Path("data"), Path("data/nii_cache"))
 
-    # Compare 10-case and 20-case models on identical validation scans
-    val_ids = {"case_00008", "case_00001"}
+    # Load fixed patient splits
+    with open("splits.json", "r") as f:
+        splits = json.load(f)
 
-    train_pairs = [
-        pair for pair in pairs
-        if pair[0].stem not in val_ids
-    ]
+    val_ids = set(splits["val"])
 
+    # Select downloaded validation patients
     val_pairs = [
         pair for pair in pairs
         if pair[0].stem in val_ids
     ]
 
-    # Print case IDs for each split
-    print("Training cases:")
-    for image_path, _, _ in train_pairs:
-        print(Path(image_path).stem)
+    assert val_pairs, "No validation cases found."
 
-    print("\nValidation cases:")
-    for image_path, _, _ in val_pairs:
-        print(Path(image_path).stem)
+    print("Validation cases:", [p[0].stem for p in val_pairs])
 
     # Load the best trained model
     model = tf.keras.models.load_model(
-        "unet_20cases.keras",
+        "unet_shared_split.keras",
         compile=False
     )
 
-    # Evaluate both validation patients
+    # Evaluate downloaded validation patients
     for image_path, mask_path, _ in val_pairs:
         scores = evaluate_scan(
             model,
