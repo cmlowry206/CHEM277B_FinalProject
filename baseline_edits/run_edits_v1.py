@@ -1,6 +1,6 @@
 from pathlib import Path
 import tensorflow as tf
-from tensorflow.keras.callbacks import ModelCheckpoint
+from tensorflow.keras.callbacks import ModelCheckpoint, CSVLogger
 from tensorflow.keras.optimizers import Adamax
 from tools_edits_v1 import *
 import json
@@ -11,14 +11,19 @@ data_dir = Path('data')
 batch_size = 1
 epochs = 10
 
-# Saves the model with the lowest validation loss
+# Create directory for training results
+results_dir = Path("results/unet")
+results_dir.mkdir(parents=True, exist_ok=True)
+
+# Save the best model and training metrics after each epoch
 callbacks = [
     ModelCheckpoint(
         "unet_shared_split.keras",
         monitor="val_loss",
         verbose=1,
         save_best_only=True
-    )
+    ),
+    CSVLogger(results_dir / "history.csv")
 ]
 
 # Uncompress once to enable memory-mapped slice access; needs disk space.

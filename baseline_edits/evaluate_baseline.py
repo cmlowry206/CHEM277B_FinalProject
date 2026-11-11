@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 
 from tools_edits_v1 import preprocess_slice
 import json
-
+import csv
 
 # Predict a complete 3D segmentation volume
 def predict_volume(model, vol):
@@ -239,7 +239,7 @@ def evaluate_scan(model, image_path, mask_path, plot=True):
 
         plot_overlay(vol, y_true, y_pred, z)
 
-    return scores
+    return scores, kits_scores
 
 
 if __name__ == "__main__":
@@ -271,11 +271,36 @@ if __name__ == "__main__":
         compile=False
     )
 
+    # Create directory for evaluation results
+    results_dir = Path("results/unet")
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    rows = []
+
     # Evaluate downloaded validation patients
     for image_path, mask_path, _ in val_pairs:
-        scores = evaluate_scan(
+        scores, kits_scores = evaluate_scan(
             model,
             image_path,
             mask_path,
             plot=True
         )
+
+        # Store patient ID and all Dice scores
+        row = {"case": image_path.stem}
+
+        row.update(scores)
+        row.update({
+            f"kits_{name}": value
+            for name, value in kits_scores.items()
+        })
+
+        rows.append(row)
+
+    # Save patient-level evaluation metrics
+    with open(results_dir / "metrics.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"Saved evaluation metrics to {results_dir / 'metrics.csv'}")
