@@ -1,20 +1,23 @@
+"""
+Functionality for preprocessing, slice sampling, standard 2.5D U-Net architecture, and loss/metric functions.
+
+Written with help from AI tools.
+"""
 
 from pathlib import Path
+
 import numpy as np
 import nibabel as nib
+
 import tensorflow as tf
 from tensorflow.keras.layers import Input, Activation, BatchNormalization, Conv2D, Conv2DTranspose, MaxPooling2D, concatenate
 from tensorflow.keras.models import Model
-from tensorflow.keras import backend as K
 
 SIZE = (256, 256)
 
 def prepare_files(data_dir, cache_dir="data/nii_cache"):
     """
-    Convert compressed NIfTI files to uncompressed files
-    that can be memory-mapped during training.
-
-    This function was written with AI tools
+    Convert compressed NIfTI files to uncompressed files that can be memory-mapped during training.
     """
     data_dir = Path(data_dir)
     cache_dir = Path(cache_dir)
@@ -62,49 +65,42 @@ def prepare_files(data_dir, cache_dir="data/nii_cache"):
 
     return pairs
 
-# Refactor preprocessing from the original make_dataset so training and evaluation can use the same process
-# Extract three neighboring slices, clipping and normalize intensities, and resize to 256 x 256
 def preprocess_slice(vol, z):
     """
     Preprocess three adjacent axial CT slices into one 2.5D input.
 
-    Input: 3D CT volume (Z, H, W) and center-slice index z
-    Output: (256, 256, 3) float32 array
+    Input: 3D CT volume (Z, H, W) and center-slice index z.
+    Output: (256, 256, 3) float32 array.
 
-    Original written with help from AI, just refactored into its own function
+    Refactored into a standalone function so training and evaluation can use the same process.
     """
     depth = vol.shape[0]
 
-    # Extract center slice and its two neighbors
+    # Extract center slice and its immediate neighbors
     neighbors = [vol[min(max(z + delta, 0), depth - 1)]
                  for delta in (-1, 0, 1)]
 
     # Stack the three slices as channels
     x = np.stack(neighbors, axis=-1).astype(np.float32)
 
-    # Clip CT intensities to the soft-tissue window and normalize to [0, 1]
-    # Specific values in HU units adapted from NVIDIA paper
+    # Clip CT intensities and normalize to [0, 1].
+    # Specific values (in HU units) referenced from Myronenko et al.
     x = np.clip(x, -54, 242)
     x = (x + 54.0) / 296.0
 
-    # Resize to model input dimensions
+    # Resize to model input dimensions (256 x 256)
     x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
 
     return x
 
-
-# Generate training and validation datasets with optional sampling
-# Training keeps all foreground slices, repeats tumor-containing slices,
-# and randomly selects a smaller number of background-only slices.
-# Validation uses every slice exactly once without sampling.
 def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_repeat=2, seed=42):
     """
     Generate 2.5D image stacks and center-slice segmentation masks.
 
     Assumes CT volumes have shape (Z, H, W).
 
-    Input:  (256, 256, 3) float32
-    Target: (256, 256, 1) int32
+    Input: (256, 256, 3) float32.
+    Target: (256, 256, 1) int32.
 
     When training=True:
     - Keep every slice containing kidney, tumor, or cyst.
@@ -115,10 +111,9 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_re
     When training=False:
     - Use every slice exactly once, without sampling or shuffling.
 
-    The seed makes sampling reproducible across runs while allowing
-    different background selections and slice orders each epoch.
+    Validation uses every slice exactly once without sampling.
 
-    Written with help from AI tools.
+    The seed makes sampling reproducible across runs while allowing different background selections and slice orders each epoch.
     """
 
     indices = [(i, z)
@@ -152,7 +147,8 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_re
         # Sample fewer background-only slices
         n_neg = min(int(neg_per_pos * len(pos_idx)), len(neg_idx))
 
-        # Repeat tumor slices to increase their representation
+        # Each tumor-containing slice appears tumor_repeat times total.
+        # This increases tumor representation without duplicating entire CT volumes.
         n_extra_tumor = max(tumor_repeat - 1, 0) * len(tumor_idx)
 
         n_samples = len(pos_idx) + n_neg + n_extra_tumor
@@ -174,14 +170,12 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_re
         masks = [np.asanyarray(nib.load(str(p[1]), mmap=True).dataobj)
                  for p in pairs]
 
-
         if training:
 
             # Randomly select background-only slices
             chosen_neg = rng.choice(neg_idx, size=n_neg, replace=False)
 
-            # Include all foreground slices, extra tumor slices,
-            # and sampled background-only slices
+            # Include all foreground slices, extra tumor slices, and sampled background-only slices
             extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
 
             order = np.concatenate([
@@ -196,7 +190,6 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_re
             # Validation uses every slice exactly once
             order = np.arange(len(indices))
 
-
         for k in order:
             i, z = indices[k]
 
@@ -206,25 +199,21 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_re
             # Shared preprocessing for training and evaluation
             x = preprocess_slice(vol, z)
 
-            # Changed to multiclass segmentation of center slice rather than binary
-            # Retain original values rather than lumping foreground
+            # Multiclass segmentation of center slice; 0 background, 1 kidney, 2 tumor, 3 cyst
             y = (np.asarray(seg[z])).astype(np.int32)[..., None]
             y = tf.image.resize(y, SIZE, method="nearest").numpy().astype(np.int32)
 
             yield x, y
 
-    # Update dataset output specification to int32 - output y: (256, 256, 1) is integer class label for each pixel
+    # Specify image and integer-mask shapes for the TensorFlow dataset
     spec = (tf.TensorSpec((*SIZE, 3), tf.float32), tf.TensorSpec((*SIZE, 1), tf.int32))
 
     ds = tf.data.Dataset.from_generator(samples, output_signature=spec)
 
     return (ds.batch(batch_size).prefetch(1), n_samples)
 
-'''
-This is from Markus' Unet architecture.ipynb with the only modification
-being that the filters go from 16->256 instead of 64->1024
-This is to improve run time
-'''
+# From Markus' Unet architecture.ipynb.
+# The filters go from 16->256 instead of 64->1024 to improve run time.
 def unet(input_size = (256, 256, 3)):
     inputs = Input(input_size)
 
@@ -295,27 +284,30 @@ def unet(input_size = (256, 256, 3)):
     bn9   = BatchNormalization(axis = 3)(conv9)
     bn9   = Activation("relu")(bn9)
 
-    # Changed final U-Net output layer to four channel softmax (class probabilities for each pixel)
+    # Final U-Net output layer is four channel softmax (class probabilities for each pixel)
     conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax")(bn9)
 
     return Model(inputs = [inputs], outputs = [conv10])
 
-"""
-Replace three original binary loss functions with five functions.
-Applies to new multiclass segmentation method.
-run_edits_v1.py now uses combined loss for training.
+# Replace three original binary functions from Markus' Unet architecture.ipynb notebook.
 
-Written with help from AI.
-"""
-
-# Convert integer labels (0, 1, 2, 3) into one-hot encoded masks - need four channels for Dice/IoU calculations
 def one_hot_labels(y_true):
+    """
+    Convert integer labels (0, 1, 2, 3) into one-hot encoded labels with shape (batch, 256, 256, 4).
+    
+    Need four channels for Dice/IoU calculations.
+    """
     y_true = tf.cast(tf.squeeze(y_true, axis=-1), tf.int32)
     return tf.one_hot(y_true, depth=4, dtype=tf.float32)
 
-
-# Multiclass Dice coefficient (excluding background) - measures soft overlap across foreground classes
 def dice_coef(y_true, y_pred, smooth=1.0):
+    """
+    Multiclass Dice coefficient.
+
+    Calculate mean soft Dice across foreground classes present in the batch.
+
+    Background is excluded. If no foreground class is present, the metric returns 0.
+    """
     y_true = one_hot_labels(y_true)
 
     intersection = tf.reduce_sum(y_true * y_pred, axis=[0, 1, 2])
@@ -332,9 +324,14 @@ def dice_coef(y_true, y_pred, smooth=1.0):
         tf.reduce_sum(mask)
     )
 
-
-# Multiclass Dice loss - converts Dice into loss than can be minimized
 def dice_loss(y_true, y_pred):
+    """
+    Multiclass Dice loss.
+    
+    Converts Dice into loss than can be minimized.
+
+    Foreground-containing batches receive Dice loss; background-only batches receive zero Dice loss.
+    """
     y_true_one_hot = one_hot_labels(y_true)
 
     # No Dice loss contribution for entirely background-only batches
@@ -346,9 +343,12 @@ def dice_loss(y_true, y_pred):
         0.0
     )
 
-
-# Multiclass IoU coefficient (excluding background) - measures soft intersection over union across foreground classes
 def iou_coef(y_true, y_pred, smooth=1.0):
+    """
+    Multiclass IoU coefficient.
+
+    Measures soft intersection over union across foreground classes.
+    """
     y_true = one_hot_labels(y_true)
 
     intersection = tf.reduce_sum(y_true * y_pred, axis=[0, 1, 2])
@@ -365,8 +365,14 @@ def iou_coef(y_true, y_pred, smooth=1.0):
     )
 
 
-# Combined cross-entropy + Dice loss - for training
 def combined_loss(y_true, y_pred):
+    """
+    Combined cross-entropy and Dice loss; minimized during training.
+
+    Cross-entropy penalizes incorrect class probabilities at individual pixels.
+    
+    Dice loss encourages overlap with foreground structures.
+    """
     labels = tf.cast(tf.squeeze(y_true, axis=-1), tf.int32)
 
     cross_entropy = tf.keras.losses.sparse_categorical_crossentropy(

@@ -1,10 +1,10 @@
 """
-Script to randomly split 489 available cases into train/validation/test sets.
+Randomly split 489 available cases into train/validation/test sets.
 Useful for comparing architectures.
 Seeded for reproducibility.
 Cases 8 and 1 are included in validation set since they guided decisions during model development.
 
-Written with help from AI.
+Written with help from AI tools.
 """
 
 import json

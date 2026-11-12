@@ -1,13 +1,10 @@
 # Dataset files
 /data/
 
-# python runtime cache
+# Python runtime cache
 python/__pycache__/
 __pycache__/
 *.pyc
-
-# unet artifact - might want to keep this, not sure what it is...
-unet.keras
 
 # Trained Keras models
 *.keras

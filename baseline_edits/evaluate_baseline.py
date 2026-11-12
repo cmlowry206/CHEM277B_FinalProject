@@ -1,32 +1,28 @@
-"""Written with help from AI"""
+"""
+Functionality for predicting full 3D segmentation volumes, computing per-patient Dice metrics, and plotting overlays.
+
+Written with help from AI tools.
+"""
 
 from pathlib import Path
+import json
+import csv
 
 import numpy as np
 import nibabel as nib
+
 import tensorflow as tf
 import matplotlib.pyplot as plt
 
 from tools_edits_v1 import preprocess_slice
-import json
-import csv
 
-# Predict a complete 3D segmentation volume
 def predict_volume(model, vol):
     """
     Predict segmentation for every axial slice in a CT volume.
 
-    Parameters
-    ----------
-    model : tf.keras.Model
-        Trained four-class segmentation model.
-    vol : np.ndarray
-        CT volume with shape (Z, H, W).
+    Takes a trained four-class segmentation model and a CT volume with shape (Z, H, W).
 
-    Returns
-    -------
-    np.ndarray
-        Predicted integer labels with shape (Z, H, W).
+    Returns predicted integer labels with shape (Z, H, W) as an array.
     """
     depth, height, width = vol.shape
 
@@ -57,11 +53,9 @@ def predict_volume(model, vol):
 
     return prediction
 
-
-# Calculate Dice for each foreground class
 def dice_per_class(y_true, y_pred):
     """
-    Calculate 3D Dice for kidney, tumor, and cyst.
+    Calculate 3D Dice for each foreground class: kidney, tumor, and cyst.
 
     Returns NaN if a class is absent from both volumes.
     """
@@ -101,7 +95,6 @@ def dice_per_class(y_true, y_pred):
     return scores
 
 
-# Calculate Dice for the three KiTS23 evaluation regions
 def dice_kits23(y_true, y_pred):
     """
     Calculate 3D Dice for the three overlapping KiTS23 regions.
@@ -134,12 +127,9 @@ def dice_kits23(y_true, y_pred):
 
     return scores
 
-
-# Plot CT image with ground-truth and predicted overlays
-def plot_overlay(vol, y_true, y_pred, z):
+def plot_overlay(vol, y_true, y_pred, z, save_path=None):
     """
-    Display an axial CT slice alongside its ground-truth
-    and predicted segmentation overlays.
+    Display an axial CT slice alongside its ground-truth and predicted segmentation overlays.
     """
     if not (0 <= z < vol.shape[0]):
         raise ValueError("Slice index is outside the volume.")
@@ -181,14 +171,15 @@ def plot_overlay(vol, y_true, y_pred, z):
         ax.axis("off")
 
     plt.tight_layout()
-    plt.show()
 
+    if save_path is not None:
+        plt.savefig(save_path, dpi=150, bbox_inches="tight")
 
-# Evaluate one patient
-def evaluate_scan(model, image_path, mask_path, plot=True):
+    plt.close(fig)
+
+def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None):
     """
-    Predict a full CT volume, calculate per-class Dice,
-    and optionally visualize one foreground-containing slice.
+    Predict a full CT volume, calculate per-class Dice, and optionally visualize one foreground-containing slice.
     """
     image_path = Path(image_path)
     mask_path = Path(mask_path)
@@ -200,7 +191,7 @@ def evaluate_scan(model, image_path, mask_path, plot=True):
     # Predict complete 3D segmentation
     y_pred = predict_volume(model, vol)
 
-    # Print voxel counts to see where the failure is happening
+    # Compare ground-truth and predicted voxel counts for each foreground class
     for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
         print(f"{name}: GT voxels {np.count_nonzero(y_true == lab)}, pred voxels {np.count_nonzero(y_pred == lab)}")
 
@@ -237,10 +228,9 @@ def evaluate_scan(model, image_path, mask_path, plot=True):
                 else vol.shape[0] // 2
             )
 
-        plot_overlay(vol, y_true, y_pred, z)
+        plot_overlay(vol, y_true, y_pred, z, save_path=save_path)
 
     return scores, kits_scores
-
 
 if __name__ == "__main__":
 
@@ -275,6 +265,10 @@ if __name__ == "__main__":
     results_dir = Path("results/unet")
     results_dir.mkdir(parents=True, exist_ok=True)
 
+    # Create a figures directory
+    figures_dir = results_dir / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+
     rows = []
 
     # Evaluate downloaded validation patients
@@ -283,7 +277,8 @@ if __name__ == "__main__":
             model,
             image_path,
             mask_path,
-            plot=True
+            plot=True,
+            save_path=figures_dir / f"{image_path.stem}_overlay.png"
         )
 
         # Store patient ID and all Dice scores
