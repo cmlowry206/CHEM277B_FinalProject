@@ -4,6 +4,8 @@ Functionality for predicting full 3D segmentation volumes, computing per-patient
 Written with help from AI tools.
 """
 
+import argparse
+import re
 from pathlib import Path
 import json
 import csv
@@ -15,6 +17,7 @@ import tensorflow as tf
 import matplotlib.pyplot as plt
 
 from tools_edits_v1 import preprocess_slice
+
 
 def predict_volume(model, vol):
     """
@@ -52,6 +55,7 @@ def predict_volume(model, vol):
         ).numpy().astype(np.uint8)
 
     return prediction
+
 
 def dice_per_class(y_true, y_pred):
     """
@@ -127,6 +131,7 @@ def dice_kits23(y_true, y_pred):
 
     return scores
 
+
 def plot_overlay(vol, y_true, y_pred, z, save_path=None):
     """
     Display an axial CT slice alongside its ground-truth and predicted segmentation overlays.
@@ -176,6 +181,7 @@ def plot_overlay(vol, y_true, y_pred, z, save_path=None):
         plt.savefig(save_path, dpi=150, bbox_inches="tight")
 
     plt.close(fig)
+
 
 def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None):
     """
@@ -232,70 +238,110 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None):
 
     return scores, kits_scores
 
-if __name__ == "__main__":
 
+if __name__ == "__main__":
     from tools_edits_v1 import prepare_files
 
-    # Load downloaded cases
-    pairs = prepare_files(Path("data"), Path("data/nii_cache"))
+    parser = argparse.ArgumentParser(description="Evaluate baseline U-Net on validation patients")
+    parser.add_argument(
+        "--run-name",
+        required=True,
+        help="Name of the completed training run to evaluate",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional: verify that the selected patients match this manifest",
+    )
+    parser.add_argument(
+        "--overwrite-evaluation",
+        action="store_true",
+        help="Replace metrics and overlay figures from an earlier evaluation of this run",
+    )
+    args = parser.parse_args()
 
-    # Load fixed patient splits
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.run_name):
+        parser.error("--run-name must contain only letters, numbers, underscores, and hyphens")
+
+    # Reuse the checkpoint and patient IDs recorded by this training run.
+    run_dir = Path("results/unet") / args.run_name
+    config_path = run_dir / "run_config.json"
+    checkpoint_path = run_dir / "best_model.keras"
+
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Missing training configuration: {config_path}")
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Missing model checkpoint: {checkpoint_path}")
+
+    with open(config_path, "r") as f:
+        run_config = json.load(f)
+
+    train_ids = set(run_config["train"])
+    val_ids = set(run_config["val"])
+    if not val_ids or train_ids & val_ids:
+        raise ValueError("Invalid train/validation IDs in run configuration")
+
+    # Optional safeguard when a manifest path is given at evaluation time.
+    if args.manifest is not None:
+        with open(args.manifest, "r") as f:
+            manifest = json.load(f)
+        if set(manifest["train"]) != train_ids or set(manifest["val"]) != val_ids:
+            raise ValueError("Manifest does not match the patients used in this training run")
+
+    # Check that patients still belong to the fixed master splits.
     with open("splits.json", "r") as f:
         splits = json.load(f)
+    if not train_ids <= set(splits["train"]) or not val_ids <= set(splits["val"]):
+        raise ValueError("Run configuration does not match splits.json")
 
-    val_ids = set(splits["val"])
+    metrics_path = run_dir / "metrics.csv"
+    figures_dir = run_dir / "figures"
+    existing_figures = figures_dir.is_dir() and any(figures_dir.glob("*_overlay.png"))
+    if not args.overwrite_evaluation and (metrics_path.exists() or existing_figures):
+        raise FileExistsError(
+            f"Evaluation output already exists in {run_dir}. "
+            "Use --overwrite-evaluation only if you intend to replace it."
+        )
 
-    # Select downloaded validation patients
-    val_pairs = [
-        pair for pair in pairs
-        if pair[0].stem in val_ids
-    ]
+    # Decompress available cases for memory-mapped access.
+    # prepare_files currently processes all downloaded cases, even if not selected.
+    pairs = prepare_files(Path("data"), Path("data/nii_cache"))
+    val_pairs = [pair for pair in pairs if pair[0].stem in val_ids]
 
-    assert val_pairs, "No validation cases found."
+    available_ids = {pair[0].stem for pair in pairs}
+    missing_val = sorted(val_ids - available_ids)
+    if missing_val:
+        raise FileNotFoundError(f"Missing selected validation patients: {missing_val}")
 
     print("Validation cases:", [p[0].stem for p in val_pairs])
+    print(f"Loading model: {checkpoint_path}")
+    model = tf.keras.models.load_model(checkpoint_path, compile=False)
 
-    # Load the best trained model
-    model = tf.keras.models.load_model(
-        "unet_shared_split.keras",
-        compile=False
-    )
-
-    # Create directory for evaluation results
-    results_dir = Path("results/unet")
-    results_dir.mkdir(parents=True, exist_ok=True)
-
-    # Create a figures directory
-    figures_dir = results_dir / "figures"
     figures_dir.mkdir(parents=True, exist_ok=True)
-
     rows = []
 
-    # Evaluate downloaded validation patients
     for image_path, mask_path, _ in val_pairs:
         scores, kits_scores = evaluate_scan(
             model,
             image_path,
             mask_path,
             plot=True,
-            save_path=figures_dir / f"{image_path.stem}_overlay.png"
+            save_path=figures_dir / f"{image_path.stem}_overlay.png",
         )
 
-        # Store patient ID and all Dice scores
         row = {"case": image_path.stem}
-
         row.update(scores)
         row.update({
             f"kits_{name}": value
             for name, value in kits_scores.items()
         })
-
         rows.append(row)
 
-    # Save patient-level evaluation metrics
-    with open(results_dir / "metrics.csv", "w", newline="") as f:
+    # Save patient-level metrics under the matching training run.
+    with open(metrics_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Saved evaluation metrics to {results_dir / 'metrics.csv'}")
+    print(f"Saved evaluation metrics to {metrics_path}")
