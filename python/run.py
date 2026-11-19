@@ -4,6 +4,7 @@ from sklearn.model_selection import train_test_split
 from tensorflow.keras.callbacks import ModelCheckpoint
 from tensorflow.keras.optimizers import Adamax
 from tools import *
+from data_prep import *
 
 # data directory to run
 data_dir = Path('data')
@@ -15,6 +16,8 @@ callbacks  = [ModelCheckpoint('unet.keras', verbose = 0, save_best_only = True)]
 # Uncompress once to enable memory-mapped slice access; needs disk space.
 pairs = prepare_files(data_dir, data_dir / 'nii_cache')
 train_pairs, val_pairs = train_test_split(pairs, test_size=0.2, random_state=42)
+
+#Choose Dimension=Ture or False for 2.5D or 2D slices respectively
 train_ds, n_train = make_dataset(train_pairs, training=True, batch_size=batch_size)
 val_ds, n_val = make_dataset(val_pairs, training=False, batch_size=batch_size)
 print(f'Train: {len(train_pairs)} scans / {n_train} slices; '
