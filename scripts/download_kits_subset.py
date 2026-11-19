@@ -23,15 +23,29 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 
 DEFAULT_NUM_CASES = 10
+ALL_CASES = 589
 
+def parse_num_cases(value):
+    if value.lower() == "all":
+        return ALL_CASES
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Must be an integer or 'all'")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--num-cases",
-        type=int,
+        type=parse_num_cases,
         default=DEFAULT_NUM_CASES,
         help=f"number of cases to download, starting at case_00000 (default {DEFAULT_NUM_CASES})",
+    )
+    parser.add_argument(
+        "--dir",
+        type=Path,
+        default=DATA_DIR,
+        help=f"full path to directory for downloads (default {DATA_DIR})",
     )
     args = parser.parse_args()
 
@@ -44,10 +58,11 @@ def main():
         name = f"case_{case_id:05d}.nii.gz"
         for path in (f"images/{name}", f"segmentations/{name}"):
             if path not in available:
-                raise SystemExit(f"Not found in Hugging Face repo: {path}")
-            files.append(path)
+                print(f"WARNING: Not found in Hugging Face repo: {path}")
+            else:
+                files.append(path)
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    args.dir.mkdir(parents=True, exist_ok=True)
     for i, path in enumerate(files, start=1):
         print(f"[{i}/{len(files)}] {path}")
         hf_hub_download(
@@ -55,10 +70,10 @@ def main():
             repo_type="dataset",
             revision=REPO_REVISION,
             filename=path,
-            local_dir=DATA_DIR,
+            local_dir=args.dir,
         )
 
-    print(f"\nDone. {args.num_cases} cases downloaded to {DATA_DIR}")
+    print(f"\nDone. {args.num_cases} cases downloaded to {args.dir}")
 
 
 if __name__ == "__main__":
