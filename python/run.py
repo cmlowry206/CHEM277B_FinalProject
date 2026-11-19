@@ -18,12 +18,12 @@ pairs = prepare_files(data_dir, data_dir / 'nii_cache')
 train_pairs, val_pairs = train_test_split(pairs, test_size=0.2, random_state=42)
 
 #Choose Dimension=Ture or False for 2.5D or 2D slices respectively
-train_ds, n_train = make_dataset(train_pairs, training=True, batch_size=batch_size)
-val_ds, n_val = make_dataset(val_pairs, training=False, batch_size=batch_size)
+train_ds, n_train = make_dataset(train_pairs, dimension=True, training=True, batch_size=batch_size, min_clip=-1000, max_clip=1000, normalize=True)
+val_ds, n_val = make_dataset(val_pairs, dimension=True, training=False, batch_size=batch_size, min_clip=-1000, max_clip=1000, normalize=True)
 print(f'Train: {len(train_pairs)} scans / {n_train} slices; '
       f'validation: {len(val_pairs)} scans / {n_val} slices')
 
-model = unet()
+model = unet(dimension=True)
 model.compile(Adamax(learning_rate = 0.001), loss = dice_loss,
               metrics = ['accuracy', iou_coef, dice_coef])
 model.summary()

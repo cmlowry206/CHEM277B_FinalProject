@@ -63,7 +63,7 @@ def prepare_files(data_dir, cache_dir="data/nii_cache"):
     return pairs
 
 
-def make_dataset(pairs, dimension=True, training=False, batch_size=1):
+def make_dataset(pairs, dimension=True, training=False, batch_size=1, min_clip=-1000, max_clip=1000, normalize=True):
     """
     Generate 2D or 2.5D image stacks and center-slice masks. 
 
@@ -115,8 +115,9 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1):
 
             # Example CT intensity window.
             # Adjust for the anatomy being segmented.
-            x = np.clip(x, -1000, 1000)
-            x = (x + 1000.0) / 2000.0
+            x = np.clip(x, min_clip, max_clip)
+            if normalize:
+                x = (x - min_clip) / (max_clip - min_clip)
 
             x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
 
