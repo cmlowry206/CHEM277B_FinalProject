@@ -62,7 +62,7 @@ def main():
             else:
                 files.append(path)
 
-    args.dir.mkdir(parents=True, exist_ok=True)
+    Path(args.dir).mkdir(parents=True, exist_ok=True)
     for i, path in enumerate(files, start=1):
         print(f"[{i}/{len(files)}] {path}")
         hf_hub_download(
