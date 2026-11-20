@@ -14,20 +14,6 @@ def conv_block(x, filters): # This is for the convolution filters with in the fr
     bn1   = Activation("relu")(bn1)
     return x
 
-
-def build_fractal_unet(input_shape=(256,256,1), base_filters=16):
-    inputs = Input(input_shape)
-    outputs = frac_pattern(inputs, base_filters)
-    outputs = Conv2D(1, 1, activation="sigmoid")(outputs)
-    return Model(inputs, outputs)
-
-#model = build_fractal_unet()
-#model.summary()
-
-
-#model.compile(optimizer="adam", loss="binary_crossentropy")
-#model.fit(train_images, train_masks, batch_size=8, epochs=50)
-
 # My fractal functions
 
 def frac_pattern(x, filters):
@@ -61,7 +47,7 @@ def frac_pattern(x, filters):
 
 # Here I try to incorporate the fractal UNET into our existing UNET architecture
 
-def fractal_unet(frct_model, input_size = (256, 256, 3)):
+def fractal_unet(input_size = (256, 256, 3)):
     inputs = Input(input_size)   
 
     # First DownConvolution / Encoder Leg will begin, so start with Conv2D
@@ -70,13 +56,11 @@ def fractal_unet(frct_model, input_size = (256, 256, 3)):
     f1A   = frac_pattern(bn1, filters = 16)#frct_model(bn1)
     conv1 = Conv2D(filters = 16, kernel_size = (3, 3), padding = "same")(f1A)
     bn1   = BatchNormalization(axis = 3)(conv1)
-    #f1B   = frct_model(bn1)
     bn1   = Activation("relu")(bn1)
     f1B   = frac_pattern(bn1, filters = 16)
     pool1 = MaxPooling2D(pool_size = (2, 2))(f1B)
 
     conv2 = Conv2D(filters = 32, kernel_size = (3, 3), padding = "same")(pool1)
-    #f2A   = frct_model(conv2)
     bn2   = Activation("relu")(conv2)
     f2A   = frac_pattern(bn2, filters = 32) # filters = 32
     conv2 = Conv2D(filters = 32, kernel_size = (3, 3), padding = "same")(f2A)
