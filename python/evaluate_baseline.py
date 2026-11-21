@@ -14,7 +14,7 @@ import nibabel as nib
 import tensorflow as tf
 import matplotlib.pyplot as plt
 
-from tools_edits_v1 import preprocess_slice
+from data_prep import prepare_files, preprocess_slice
 
 def predict_volume(model, vol):
     """
@@ -31,6 +31,7 @@ def predict_volume(model, vol):
 
     for z in range(depth):
         # Same preprocessing used during training
+        # default 2.5D, need to support evaluating 2D, passing in dimension=False
         x = preprocess_slice(vol, z)
 
         # Add batch dimension: (1, 256, 256, 3)
@@ -233,9 +234,6 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None):
     return scores, kits_scores
 
 if __name__ == "__main__":
-
-    from tools_edits_v1 import prepare_files
-
     # Load downloaded cases
     pairs = prepare_files(Path("data"), Path("data/nii_cache"))
 

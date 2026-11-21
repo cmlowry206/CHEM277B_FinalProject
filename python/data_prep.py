@@ -3,9 +3,6 @@ from pathlib import Path
 import numpy as np
 import nibabel as nib
 import tensorflow as tf
-from tensorflow.keras.layers import Input, Activation, BatchNormalization, Conv2D, Conv2DTranspose, MaxPooling2D, concatenate
-from tensorflow.keras.models import Model
-from tensorflow.keras import backend as K
 
 SIZE = (256, 256)
 
@@ -62,10 +59,41 @@ def prepare_files(data_dir, cache_dir="data/nii_cache"):
 
     return pairs
 
-
-def make_dataset(pairs, dimension=True, training=False, batch_size=1, min_clip=-1000, max_clip=1000, normalize=True):
+def preprocess_slice(vol, z, dimension=True, min_clip=-1000, max_clip=1000, normalize=True):
     """
-    Generate 2D or 2.5D image stacks and center-slice masks. 
+    Preprocess three adjacent axial CT slices into one 2D or 2.5D input (dimension).
+
+    Input: 3D CT volume (Z, H, W) and center-slice index z.
+    Output: (256, 256, 1) float32 array.
+
+    Refactored into a standalone function so training and evaluation can use the same process.
+    """
+
+    depth = vol.shape[0]
+
+    if dimension:
+        neighbors = [vol[min(max(z + delta, 0), depth - 1)]
+                    for delta in (-1, 0, 1)]
+
+        x = np.stack(neighbors, axis=-1).astype(np.float32)
+    else:
+        x = vol[z].astype(np.float32)[..., None]
+
+
+    # Example CT intensity window.
+    # Adjust for the anatomy being segmented.
+    x = np.clip(x, min_clip, max_clip)
+    if normalize:
+        x = (x - min_clip) / (max_clip - min_clip)
+
+    x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
+
+    return x
+
+def make_dataset(pairs, dimension=True, training=False, batch_size=1,
+                 min_clip=-1000, max_clip=1000, normalize=True):
+    """
+    Generate 2D or 2.5D image stacks and center-slice masks.
 
     Assumes 2.5D dimension, 2D when dimension=False
     Assumes volume shape (Z, H, W).
@@ -82,7 +110,6 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1, min_clip=-
 
     if not indices:
         raise ValueError("No slices found")
-
 
     def samples():
         images = [np.asanyarray(nib.load(str(p[0]), mmap=True).dataobj)
@@ -101,25 +128,8 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1, min_clip=-
 
             vol = images[i]
             seg = masks[i]
-            depth = vol.shape[0]
 
-            if dimension:
-
-                neighbors = [vol[min(max(z + delta, 0), depth - 1)]
-                            for delta in (-1, 0, 1)]
-
-                x = np.stack(neighbors, axis=-1).astype(np.float32)
-            else:
-                x = vol[z].astype(np.float32)[..., None]
-
-
-            # Example CT intensity window.
-            # Adjust for the anatomy being segmented.
-            x = np.clip(x, min_clip, max_clip)
-            if normalize:
-                x = (x - min_clip) / (max_clip - min_clip)
-
-            x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
+            x = preprocess_slice(vol, z, dimension, min_clip, max_clip, normalize)
 
             # Binary segmentation of center slice.
             y = (np.asarray(seg[z]) > 0).astype(np.float32)[..., None]
@@ -129,7 +139,7 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1, min_clip=-
             yield x, y
 
     channels = 3 if dimension else 1
-    
+
     spec = (tf.TensorSpec((*SIZE, channels), tf.float32), tf.TensorSpec((*SIZE, 1), tf.float32))
 
     ds = tf.data.Dataset.from_generator(samples, output_signature=spec)

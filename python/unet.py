@@ -1,30 +1,14 @@
+"""
+    Standard Unet architecture
+"""
 
-from pathlib import Path
-import numpy as np
-import nibabel as nib
 import tensorflow as tf
 from tensorflow.keras.layers import Input, Activation, BatchNormalization, Conv2D, Conv2DTranspose, MaxPooling2D, concatenate
 from tensorflow.keras.models import Model
-from tensorflow.keras import backend as K
-from data_prep import *
 
-SIZE = (256, 256)
-
-'''
-This is from Markus' Unet architecture.ipynb with the only modification
-being that the filters go from 16->256 instead of 64->1024
-This is to improve run time
-'''
-def unet(dimension=True):
-    """
-    Assumes 2.5D, where input_size = (256, 256, 3), otherwise 2D is input size = (256, 256, 1)
-    """
-    #Cretaes correct input size based on dimension
-    if dimension:
-        input_size = (256, 256, 3)
-    else:
-        input_size = (256, 256, 1)
-    
+# From Markus' Unet architecture.ipynb.
+# The filters go from 16->256 instead of 64->1024 to improve run time.
+def unet(input_size = (256, 256, 3)):
     inputs = Input(input_size)
 
     # First DownConvolution / Encoder Leg will begin, so start with Conv2D
@@ -94,26 +78,7 @@ def unet(dimension=True):
     bn9   = BatchNormalization(axis = 3)(conv9)
     bn9   = Activation("relu")(bn9)
 
-    conv10 = Conv2D(filters = 1, kernel_size = (1, 1), activation = "sigmoid")(bn9)
+    # Final U-Net output layer is four channel softmax (class probabilities for each pixel)
+    conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax")(bn9)
 
     return Model(inputs = [inputs], outputs = [conv10])
-
-# function to create dice coefficient (from Markus' notebook)
-def dice_coef(y_true, y_pred, smooth = 100):
-    y_true_flatten = K.flatten(y_true)
-    y_pred_flatten = K.flatten(y_pred)
-
-    intersection = K.sum(y_true_flatten * y_pred_flatten)
-    union = K.sum(y_true_flatten) + K.sum(y_pred_flatten)
-    return (2 * intersection + smooth) / (union + smooth)
-
-# function to create dice loss (from Markus' notebook)
-def dice_loss(y_true, y_pred, smooth = 100):
-    return -dice_coef(y_true, y_pred, smooth)
-
-# function to create iou coefficient (from Markus' notebook)
-def iou_coef(y_true, y_pred, smooth = 100):
-    intersection = K.sum(y_true * y_pred)
-    sum = K.sum(y_true + y_pred)
-    iou = (intersection + smooth) / (sum - intersection + smooth)
-    return iou
