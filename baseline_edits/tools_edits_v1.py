@@ -210,6 +210,9 @@ def make_dataset(pairs, training=False, batch_size=1, neg_per_pos=0.25, tumor_re
 
     ds = tf.data.Dataset.from_generator(samples, output_signature=spec)
 
+    # found this setting that saves the number of slices to show in the tensorflow progress instead of 'Unknown'
+    ds = ds.apply(tf.data.experimental.assert_cardinality(n_samples))
+
     return (ds.batch(batch_size).prefetch(1), n_samples)
 
 # From Markus' Unet architecture.ipynb.
@@ -300,6 +303,7 @@ def one_hot_labels(y_true):
     y_true = tf.cast(tf.squeeze(y_true, axis=-1), tf.int32)
     return tf.one_hot(y_true, depth=4, dtype=tf.float32)
 
+@tf.keras.utils.register_keras_serializable()
 def dice_coef(y_true, y_pred, smooth=1.0):
     """
     Multiclass Dice coefficient.
@@ -324,6 +328,7 @@ def dice_coef(y_true, y_pred, smooth=1.0):
         tf.reduce_sum(mask)
     )
 
+@tf.keras.utils.register_keras_serializable()
 def dice_loss(y_true, y_pred):
     """
     Multiclass Dice loss.
@@ -343,6 +348,7 @@ def dice_loss(y_true, y_pred):
         0.0
     )
 
+@tf.keras.utils.register_keras_serializable()
 def iou_coef(y_true, y_pred, smooth=1.0):
     """
     Multiclass IoU coefficient.
@@ -364,7 +370,7 @@ def iou_coef(y_true, y_pred, smooth=1.0):
         tf.reduce_sum(mask)
     )
 
-
+@tf.keras.utils.register_keras_serializable()
 def combined_loss(y_true, y_pred):
     """
     Combined cross-entropy and Dice loss; minimized during training.
