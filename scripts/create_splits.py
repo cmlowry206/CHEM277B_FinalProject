@@ -10,28 +10,49 @@ Written with help from AI tools.
 import json
 import numpy as np
 from pathlib import Path
+import argparse
 
 SEED = 42
 
-# KiTS23 has 489 labeled cases; cases 300-399 are excluded
-case_ids = [
-    f"case_{i:05d}"
-    for i in list(range(300)) + list(range(400, 589))
-]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = PROJECT_ROOT / "data"
+OUTPUT = PROJECT_ROOT / "splits.json"
 
-# Keep previously evaluated patients in validation
-fixed_val = ["case_00001", "case_00008"]
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument(
+    "--data",
+    type=Path,
+    default=DATA_DIR,
+    help=f"full path to data directory (default {DATA_DIR})",
+)
+parser.add_argument(
+    "--out",
+    type=Path,
+    default=OUTPUT,
+    help=f"full path to splits.json file (default {OUTPUT})",
+)
 
-# Randomize the remaining patients reproducibly
-remaining = [case for case in case_ids if case not in fixed_val]
+args = parser.parse_args()
+
+# look in subfolder images
+args.data = args.data / "images"
+
+# make sure data directory exists
+if not args.data.is_dir():
+    raise FileNotFoundError(f"{DATA_DIR} does not exist")
+
+images = [f.name.removesuffix('.nii.gz') for f in args.data.iterdir() if f.is_file()]
 
 rng = np.random.default_rng(SEED)
-rng.shuffle(remaining)
+rng.shuffle(images)
+
+i = int(len(images) * 0.8)
+j = i + int((len(images) - i) * 0.5)
 
 # 80% training, 10% validation, 10% testing
-train_ids = remaining[:391]
-val_ids = fixed_val + remaining[391:438]
-test_ids = remaining[438:]
+train_ids = images[:i]
+val_ids = images[i:j]
+test_ids = images[j:]
 
 # Sort IDs for readability
 splits = {
@@ -41,19 +62,14 @@ splits = {
 }
 
 # Verify the split
-assert len(splits["train"]) == 391
-assert len(splits["val"]) == 49
-assert len(splits["test"]) == 49
-
-assert len(set(train_ids + val_ids + test_ids)) == 489
+print(f"total {len(images)}")
+assert len(set(train_ids + val_ids + test_ids)) == len(images)
 
 # Save to JSON
-output_path = Path("splits.json")
-
-with open(output_path, "w") as f:
+with open(args.out, "w") as f:
     json.dump(splits, f, indent=4)
 
-print(f"Saved splits to {output_path}")
+print(f"Saved splits to {args.out}")
 print(f"Training patients: {len(train_ids)}")
 print(f"Validation patients: {len(val_ids)}")
 print(f"Testing patients: {len(test_ids)}")
