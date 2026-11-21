@@ -67,11 +67,11 @@ splits_path = args.dir / "splits.json"
 
 # if directory doesn't exist, create directory (new run)
 if not args.dir.is_dir() or not splits_path.exists():
-    raise FileNotFoundError(f"{MODEL_DIR} or splits.json does not exist")
+    raise FileNotFoundError(f"{args.dir} or splits.json does not exist")
 
 # make sure data directory exists
 if not args.data.is_dir():
-    raise FileNotFoundError(f"{DATA_DIR} does not exist")
+    raise FileNotFoundError(f"{args.data} does not exist")
 
 
 

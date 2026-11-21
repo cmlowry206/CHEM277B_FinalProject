@@ -143,5 +143,6 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
     spec = (tf.TensorSpec((*SIZE, channels), tf.float32), tf.TensorSpec((*SIZE, 1), tf.float32))
 
     ds = tf.data.Dataset.from_generator(samples, output_signature=spec)
+    ds = ds.apply(tf.data.experimental.assert_cardinality(len(indices)))
 
     return (ds.batch(batch_size).prefetch(1), len(indices))
