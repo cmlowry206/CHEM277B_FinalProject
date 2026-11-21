@@ -40,7 +40,14 @@ python scripts/download_kits_subset.py
 To specify a different number of cases:
 
 ```bash
+# download 20 cases
 python scripts/download_kits_subset.py --num-cases 20
+
+# download all cases (400+), note this takes a lot of time and memory
+python scripts/download_kits_subset.py --num-cases all
+
+# specify a location to save it to with --dir
+python scripts/download_kits_subset.py --num-cases 20 --dir "${PWD}/my_data"
 ```
 
 The script downloads both the original CT images and their corresponding segmentation masks. It skips files that are already downloaded.
@@ -63,7 +70,7 @@ data/
 
 Each CT image has a matching segmentation mask with the same filename.
 
-**Note:** The `data/` directory is included in `.gitignore`. Dataset files are stored locally and are not pushed to GitHub. Each team member should run the download script independently.
+**Note:** The `data/` directory (default download location) is included in `.gitignore`. Dataset files are stored locally and are not pushed to GitHub. Each team member should run the download script independently.
 
 ### 5. Running the baseline U-Net
 
@@ -85,20 +92,36 @@ python scripts/download_kits_subset.py --num-cases 30
 
 The download script skips files that are already present.
 
-The `splits.json` file defines fixed patient-level splits for the 489 labeled KiTS23 cases.
+Every training and evaulation run needs a `splits.json` file to know the split of training/validation/test cases to use. This is persistent so continued training can use the same split and so we can store what split was used for a model.
+
+A splits file can be generated using the `scripts/create_splits.py`:
+
+```bash
+# specify path to data folder with data and output splits file, default `data/` and `splits.json`
+
+python scripts/create_splits.py --data "${PWD}/my_data" --out "${PWD}/splits.json"
+```
 
 The training and evaluation scripts select locally downloaded patients according to these assignments. This allows different architectures to use consistent patient splits and avoids patient overlap between training, validation, and testing.
 
 Downloading 30 cases does not mean all 30 are used for training. For the first 30 downloaded cases, the fixed splits contain 19 training patients, 5 validation patients, and 6 test patients.
 
-To train the model, from the repository root, run:
+To train the model, from the repository root, use the `run.py` script. The script requires an output directory to store the saved model (`unet.keras`) as well as history logging (`history.csv`) to track progress. Before training, this folder should exist and should also contain the generated `splits.json` to use for training and validation. If the folder or split file do not exist, the script will fail.
+
+The script is designed to be able to continue training on an old model. If a `unet.keras` model already exists, it will load and continue running the existing model. Otherwise it will initialize a new one.
+
+The script also contains options to use 2.5D data processing as well as toggling between regular unet and fractal unet architecture:
 
 ```bash
-python baseline_edits/run_edits_v1.py
+# to specify data directory and output directory to use (recommended, default data/ and unet_results/):
+python python/run.py --data "${PWD}/my_data" --dir "${PWD}/my_unet_results"
+
+# to enable fractal unet and 2.5D data preprocessing:
+python python/run.py --run-fractal --dim"
 ```
 
 The training pipeline:
-- Uses three adjacent axial CT slices, resized to 256 × 256.
+- For 2.5D, uses three adjacent axial CT slices, resized to 256 × 256.
 - Clips CT intensities to −54 to 242 HU and normalizes them to [0, 1].
 - Retains all foreground-containing training slices.
 - Includes tumor-containing slices twice per epoch.
@@ -112,14 +135,16 @@ The U-Net uses encoder filters of 16, 32, 64, 128, and 256, with skip connection
 
 Training uses Adamax with a learning rate of 0.001, a batch size of 1, and 10 epochs.
 
-The model with the lowest validation loss is saved as `unet_shared_split.keras` in the repository root. Epoch-level training and validation metrics are saved to `results/unet/history.csv`.
+The model with the lowest validation loss is saved as `unet_results/unet.keras` in the repository root. Epoch-level training and validation metrics are saved to `unet_results/history.csv`.
 
 The pipeline also creates uncompressed NIfTI files in data/nii_cache/ to enable memory-mapped access. These files require additional disk space.
 
 After training, run:
 
+*TODO* update evaluate baseline to match directory/options
+
 ```bash
-python baseline_edits/evaluate_baseline.py
+python python/evaluate_baseline.py
 ```
 
 The evaluation script loads the best checkpoint and reconstructs full 3D segmentation volumes for the downloaded validation patients. It calculates:
