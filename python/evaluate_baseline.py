@@ -1,80 +1,76 @@
-"""
-Functionality for predicting full 3D segmentation volumes, computing per-patient Dice metrics, and plotting overlays.
+"""Evaluate a trained 2D/2.5D multiclass KiTS23 model on its validation patients.
+
+Loads the best checkpoint and training configuration from the experiment directory,
+reconstructs full-volume predictions, and saves per-patient Dice and overlays.
 
 Written with help from AI tools.
 """
 
-from pathlib import Path
-import json
+# Reduce TensorFlow warnings (2 = show errors, not warnings).
+import os
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+
+import argparse
 import csv
+import json
+from pathlib import Path
 
-import numpy as np
-import nibabel as nib
-
-import tensorflow as tf
 import matplotlib.pyplot as plt
+import nibabel as nib
+import numpy as np
+import tensorflow as tf
 
 from data_prep import prepare_files, preprocess_slice
 
-def predict_volume(model, vol):
-    """
-    Predict segmentation for every axial slice in a CT volume.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = PROJECT_ROOT / "data"
+MODEL_DIR = PROJECT_ROOT / "unet_results"
 
-    Takes a trained four-class segmentation model and a CT volume with shape (Z, H, W).
 
-    Returns predicted integer labels with shape (Z, H, W) as an array.
+def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242, normalize=True):
+    """Predict integer labels for each axial slice and reconstruct a 3D volume.
+
+    Uses the same 2D/2.5D input and CT normalization settings as training.
+    Input volume and output predictions both have shape (Z, H, W).
     """
     depth, height, width = vol.shape
-
-    # Allocate output volume with original dimensions
     prediction = np.zeros((depth, height, width), dtype=np.uint8)
 
     for z in range(depth):
-        # Same preprocessing used during training
-        # default 2.5D, need to support evaluating 2D, passing in dimension=False
-        x = preprocess_slice(vol, z)
-
-        # Add batch dimension: (1, 256, 256, 3)
-        x = x[None, ...]
-
-        # Predict four probabilities per pixel
-        probabilities = model(x, training=False)[0]
-
-        # Resize probabilities to original image dimensions
-        probabilities = tf.image.resize(
-            probabilities,
-            (height, width),
-            method="bilinear"
+        # Match the input channels and CT window used during training.
+        x = preprocess_slice(
+            vol, z, dimension=dimension, min_clip=min_clip,
+            max_clip=max_clip, normalize=normalize,
         )
+        x = x[None, ...]  # Add batch dimension.
 
-        # Convert probabilities into class labels
+        # Predict four class probabilities, resize to the original scan size,
+        # and assign each voxel the most probable class.
+        probabilities = model(x, training=False)[0]
+        probabilities = tf.image.resize(
+            probabilities, (height, width), method="bilinear"
+        )
         prediction[z] = tf.argmax(
             probabilities, axis=-1
         ).numpy().astype(np.uint8)
 
     return prediction
 
-def dice_per_class(y_true, y_pred):
-    """
-    Calculate 3D Dice for each foreground class: kidney, tumor, and cyst.
 
-    Returns NaN if a class is absent from both volumes.
+def dice_per_class(y_true, y_pred):
+    """Calculate hard 3D Dice for kidney, tumor, and cyst.
+
+    Returns NaN when a class is absent from both ground truth and prediction.
     """
     if y_true.shape != y_pred.shape:
         raise ValueError("Ground truth and prediction shapes must match.")
 
     scores = {}
-
-    class_names = {
-        1: "kidney",
-        2: "tumor",
-        3: "cyst"
-    }
+    class_names = {1: "kidney", 2: "tumor", 3: "cyst"}
 
     for label, name in class_names.items():
         true_mask = (y_true == label)
         pred_mask = (y_pred == label)
-
         n_true = np.count_nonzero(true_mask)
         n_pred = np.count_nonzero(pred_mask)
 
@@ -84,23 +80,17 @@ def dice_per_class(y_true, y_pred):
             intersection = np.count_nonzero(true_mask & pred_mask)
             scores[name] = 2 * intersection / (n_true + n_pred)
 
-    valid_scores = [
-        score for score in scores.values()
-        if not np.isnan(score)
-    ]
-
+    valid_scores = [score for score in scores.values() if not np.isnan(score)]
     scores["mean_foreground"] = (
         float(np.mean(valid_scores)) if valid_scores else np.nan
     )
-
     return scores
 
 
 def dice_kits23(y_true, y_pred):
-    """
-    Calculate 3D Dice for the three overlapping KiTS23 regions.
+    """Calculate hard 3D Dice for the three overlapping KiTS23 regions.
 
-    Returns NaN if a region is absent from both volumes.
+    Returns NaN when a region is absent from both volumes.
     """
     if y_true.shape != y_pred.shape:
         raise ValueError("Ground truth and prediction shapes must match.")
@@ -108,15 +98,13 @@ def dice_kits23(y_true, y_pred):
     regions = {
         "kidney_and_masses": [1, 2, 3],
         "kidney_mass": [2, 3],
-        "tumor": [2]
+        "tumor": [2],
     }
-
     scores = {}
 
     for name, labels in regions.items():
         true_mask = np.isin(y_true, labels)
         pred_mask = np.isin(y_pred, labels)
-
         n_true = np.count_nonzero(true_mask)
         n_pred = np.count_nonzero(pred_mask)
 
@@ -128,24 +116,16 @@ def dice_kits23(y_true, y_pred):
 
     return scores
 
+
 def plot_overlay(vol, y_true, y_pred, z, save_path=None):
-    """
-    Display an axial CT slice alongside its ground-truth and predicted segmentation overlays.
-    """
+    """Display a CT slice alongside ground-truth and prediction overlays."""
     if not (0 <= z < vol.shape[0]):
         raise ValueError("Slice index is outside the volume.")
 
     image = vol[z]
-
-    # Consistent class colors
-    colors = {
-        1: "lime",
-        2: "red",
-        3: "cyan"
-    }
+    colors = {1: "lime", 2: "red", 3: "cyan"}
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-
     titles = ["CT image", "Ground truth", "Prediction"]
     masks = [None, y_true[z], y_pred[z]]
 
@@ -154,56 +134,49 @@ def plot_overlay(vol, y_true, y_pred, z, save_path=None):
 
         if mask is not None:
             for label, color in colors.items():
-                class_mask = np.ma.masked_where(
-                    mask != label,
-                    mask
-                )
-
+                class_mask = np.ma.masked_where(mask != label, mask)
                 ax.imshow(
                     class_mask,
                     cmap=plt.matplotlib.colors.ListedColormap([color]),
                     alpha=0.4,
                     interpolation="nearest",
                     vmin=label - 0.5,
-                    vmax=label + 0.5
+                    vmax=label + 0.5,
                 )
 
         ax.set_title(f"{title} (slice {z})")
         ax.axis("off")
 
     plt.tight_layout()
-
     if save_path is not None:
         plt.savefig(save_path, dpi=150, bbox_inches="tight")
-
     plt.close(fig)
 
-def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None):
-    """
-    Predict a full CT volume, calculate per-class Dice, and optionally visualize one foreground-containing slice.
-    """
+
+def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
+                  dimension=True, min_clip=-54, max_clip=242, normalize=True):
+    """Predict a full scan and calculate patient-level Dice metrics."""
     image_path = Path(image_path)
     mask_path = Path(mask_path)
 
-    # Load original CT and segmentation volumes
     vol = np.asanyarray(nib.load(str(image_path), mmap=True).dataobj)
     y_true = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
 
-    # Predict complete 3D segmentation
-    y_pred = predict_volume(model, vol)
+    y_pred = predict_volume(
+        model, vol, dimension=dimension, min_clip=min_clip,
+        max_clip=max_clip, normalize=normalize,
+    )
 
-    # Compare ground-truth and predicted voxel counts for each foreground class
     for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
-        print(f"{name}: GT voxels {np.count_nonzero(y_true == lab)}, pred voxels {np.count_nonzero(y_pred == lab)}")
+        print(
+            f"{name}: GT voxels {np.count_nonzero(y_true == lab)}, "
+            f"pred voxels {np.count_nonzero(y_pred == lab)}"
+        )
 
-    # Calculate per-class Dice scores
     scores = dice_per_class(y_true, y_pred)
-
-    # Calculate KiTS23 region-based Dice scores
     kits_scores = dice_kits23(y_true, y_pred)
 
     print(f"\nScan: {image_path.stem}")
-
     print("\nPer-class Dice:")
     for name, score in scores.items():
         print(f"{name}: {score:.4f}")
@@ -213,87 +186,145 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None):
         print(f"{name}: {score:.4f}")
 
     if plot:
-        # Prefer a slice containing tumor, otherwise any foreground
+        # Prefer a tumor slice for the overlay; otherwise use any foreground.
         tumor_slices = np.flatnonzero(np.any(y_true == 2, axis=(1, 2)))
-
         if len(tumor_slices) > 0:
             z = int(tumor_slices[len(tumor_slices) // 2])
         else:
             foreground_slices = np.flatnonzero(
                 np.any(y_true > 0, axis=(1, 2))
             )
-
             z = (
                 int(foreground_slices[len(foreground_slices) // 2])
                 if len(foreground_slices) > 0
                 else vol.shape[0] // 2
             )
-
         plot_overlay(vol, y_true, y_pred, z, save_path=save_path)
 
     return scores, kits_scores
 
-if __name__ == "__main__":
-    # Load downloaded cases
-    pairs = prepare_files(Path("data"), Path("data/nii_cache"))
 
-    # Load fixed patient splits
-    with open("splits.json", "r") as f:
-        splits = json.load(f)
-
-    val_ids = set(splits["val"])
-
-    # Select downloaded validation patients
-    val_pairs = [
-        pair for pair in pairs
-        if pair[0].stem in val_ids
-    ]
-
-    assert val_pairs, "No validation cases found."
-
-    print("Validation cases:", [p[0].stem for p in val_pairs])
-
-    # Load the best trained model
-    model = tf.keras.models.load_model(
-        "unet_shared_split.keras",
-        compile=False
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--data", type=Path, default=DATA_DIR,
+        help=f"directory containing images/ and segmentations/ (default {DATA_DIR})",
     )
+    parser.add_argument(
+        "--dir", type=Path, default=MODEL_DIR,
+        help=f"experiment directory containing run_config.json and best_model.keras (default {MODEL_DIR})",
+    )
+    parser.add_argument(
+        "--overwrite-evaluation", action="store_true",
+        help="allow replacing existing metrics.csv and validation overlay figures",
+    )
+    args = parser.parse_args()
 
-    # Create directory for evaluation results
-    results_dir = Path("results/unet")
-    results_dir.mkdir(parents=True, exist_ok=True)
+    args.data = args.data.expanduser().resolve()
+    args.dir = args.dir.expanduser().resolve()
+    config_path = args.dir / "run_config.json"
+    splits_path = args.dir / "splits.json"
+    model_path = args.dir / "best_model.keras"
+    metrics_path = args.dir / "metrics.csv"
+    figures_dir = args.dir / "figures"
 
-    # Create a figures directory
-    figures_dir = results_dir / "figures"
-    figures_dir.mkdir(parents=True, exist_ok=True)
+    # These three files identify the exact trained experiment to evaluate.
+    for path in (config_path, splits_path, model_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"Required experiment file is missing: {path}")
+    if not args.data.is_dir():
+        raise FileNotFoundError(f"Data directory does not exist: {args.data}")
 
-    rows = []
+    with config_path.open() as f:
+        config = json.load(f)
 
-    # Evaluate downloaded validation patients
-    for image_path, mask_path, _ in val_pairs:
-        scores, kits_scores = evaluate_scan(
-            model,
-            image_path,
-            mask_path,
-            plot=True,
-            save_path=figures_dir / f"{image_path.stem}_overlay.png"
+    # Read preprocessing parameters from the training run, rather than
+    # relying on defaults which might change or differ between experiments.
+    dimension_name = config.get("dimension")
+    if dimension_name not in ("2D", "2.5D"):
+        raise ValueError(f"Unknown training dimension in {config_path}: {dimension_name!r}")
+    dimension = dimension_name == "2.5D"
+    channels = 3 if dimension else 1
+    if config.get("input_channels") != channels:
+        raise ValueError("run_config.json has inconsistent input dimensions")
+    for name in ("min_clip", "max_clip", "normalize", "val_ids"):
+        if name not in config:
+            raise ValueError(f"Missing '{name}' in {config_path}")
+
+    val_ids = config["val_ids"]
+    if not isinstance(val_ids, list) or not val_ids:
+        raise ValueError("run_config.json must contain at least one validation patient")
+    if len(val_ids) != len(set(val_ids)):
+        raise ValueError("Duplicate validation patient IDs in run_config.json")
+    train_ids = set(config.get("train_ids", []))
+    if train_ids & set(val_ids):
+        raise ValueError("Training and validation patients overlap in run_config.json")
+
+    with splits_path.open() as f:
+        splits = json.load(f)
+    # A subset may use fewer patients than the master split, but every
+    # selected validation patient must still belong to the validation split.
+    if not set(val_ids).issubset(set(splits["val"])):
+        raise ValueError("Recorded validation patients no longer match splits.json")
+    if set(val_ids) & set(splits["train"] + splits["test"]):
+        raise ValueError("A validation patient appears in training/test splits")
+
+    # Check for existing outputs BEFORE running potentially lengthy inference.
+    existing = [p for p in [metrics_path] + [
+        figures_dir / f"{case_id}_overlay.png" for case_id in val_ids
+    ] if p.exists()]
+    if existing and not args.overwrite_evaluation:
+        raise FileExistsError(
+            "Evaluation outputs already exist: "
+            + ", ".join(str(p) for p in existing)
+            + ". Pass --overwrite-evaluation to replace them."
         )
 
-        # Store patient ID and all Dice scores
-        row = {"case": image_path.stem}
+    # prepare_files may cache all downloaded cases; only the recorded
+    # validation patients below will be passed to model evaluation.
+    pairs = prepare_files(args.data, args.data / "nii_cache")
+    pairs_by_id = {image_path.stem: (image_path, mask_path)
+                   for image_path, mask_path, _ in pairs}
+    missing = sorted(set(val_ids) - set(pairs_by_id))
+    if missing:
+        raise FileNotFoundError(
+            "Missing downloaded validation patients: " + ", ".join(missing)
+        )
+    val_pairs = [(case_id, *pairs_by_id[case_id]) for case_id in val_ids]
+    print("Validation cases:", val_ids)
 
-        row.update(scores)
-        row.update({
-            f"kits_{name}": value
-            for name, value in kits_scores.items()
-        })
+    # Best validation-loss checkpoint for scoring, not latest resume checkpoint.
+    model = tf.keras.models.load_model(model_path, compile=False)
+    if model.input_shape[-1] != channels or model.output_shape[-1] != 4:
+        raise ValueError(
+            f"Model shape mismatch: input={model.input_shape}, "
+            f"output={model.output_shape}; expected {channels} input and 4 output channels"
+        )
 
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for case_id, image_path, mask_path in val_pairs:
+        scores, kits_scores = evaluate_scan(
+            model, image_path, mask_path,
+            plot=True,
+            save_path=figures_dir / f"{case_id}_overlay.png",
+            dimension=dimension,
+            min_clip=config["min_clip"],
+            max_clip=config["max_clip"],
+            normalize=config["normalize"],
+        )
+        row = {"case": case_id, **scores}
+        row.update({f"kits_{name}": score for name, score in kits_scores.items()})
         rows.append(row)
 
-    # Save patient-level evaluation metrics
-    with open(results_dir / "metrics.csv", "w", newline="") as f:
+    # Write results alongside the trained model and its history/configuration.
+    with metrics_path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
+    print(f"Saved evaluation metrics to {metrics_path}")
+    print(f"Saved overlay figures to {figures_dir}")
 
-    print(f"Saved evaluation metrics to {results_dir / 'metrics.csv'}")
+
+if __name__ == "__main__":
+    main()
