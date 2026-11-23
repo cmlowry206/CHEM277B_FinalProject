@@ -215,6 +215,10 @@ def main():
         help=f"experiment directory containing run_config.json and best_model.keras (default {MODEL_DIR})",
     )
     parser.add_argument(
+        "--manifest", type=Path, default=None,
+        help="optional manifest to verify patient selection against the training run",
+    )
+    parser.add_argument(
         "--overwrite-evaluation", action="store_true",
         help="allow replacing existing metrics.csv and validation overlay figures",
     )
@@ -222,6 +226,8 @@ def main():
 
     args.data = args.data.expanduser().resolve()
     args.dir = args.dir.expanduser().resolve()
+    if args.manifest is not None:
+        args.manifest = args.manifest.expanduser().resolve()
     config_path = args.dir / "run_config.json"
     splits_path = args.dir / "splits.json"
     model_path = args.dir / "best_model.keras"
@@ -257,6 +263,16 @@ def main():
     if len(val_ids) != len(set(val_ids)):
         raise ValueError("Duplicate validation patient IDs in run_config.json")
     train_ids = set(config.get("train_ids", []))
+    # Optional consistency check; not required for evaluation because
+    # run_config.json already records the exact training and validation IDs.
+    if args.manifest is not None:
+        with args.manifest.open() as f:
+            manifest = json.load(f)
+        if (not isinstance(manifest.get("train"), list)
+                or not isinstance(manifest.get("val"), list)
+                or set(manifest["train"]) != train_ids
+                or set(manifest["val"]) != set(val_ids)):
+            raise ValueError("Manifest does not match this training run's patients")
     if train_ids & set(val_ids):
         raise ValueError("Training and validation patients overlap in run_config.json")
 

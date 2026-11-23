@@ -2,6 +2,7 @@
 
 Each experiment has its own results directory containing splits.json, model
 checkpoints, training history, and a record of the training configuration.
+Optionally restrict training/validation to the patient IDs in a subset manifest.
 
 Written with help from AI tools.
 """
@@ -69,6 +70,10 @@ def main():
         help=f"directory containing images/ and segmentations/ (default {DATA_DIR})",
     )
     parser.add_argument(
+        "--manifest", type=Path, default=None,
+        help="optional JSON manifest selecting exact train and validation patients",
+    )
+    parser.add_argument(
         "--epochs", type=int, default=1,
         help="number of ADDITIONAL epochs to train (default 1)",
     )
@@ -91,6 +96,8 @@ def main():
 
     args.data = args.data.expanduser().resolve()
     args.dir = args.dir.expanduser().resolve()
+    if args.manifest is not None:
+        args.manifest = args.manifest.expanduser().resolve()
 
     splits_path = args.dir / "splits.json"
     latest_path = args.dir / "latest_model.keras"  # Resume from the latest epoch.
@@ -122,11 +129,47 @@ def main():
     if train_ids & val_ids or train_ids & test_ids or val_ids & test_ids:
         raise ValueError("Train, validation, and test splits must not overlap")
 
+    # A manifest selects an exact subset of the fixed master splits. Other
+    # downloaded patients must not enter this training/validation run.
+    manifest_seed = None
+    if args.manifest is not None:
+        with args.manifest.open() as f:
+            manifest = json.load(f)
+        for key in ("train", "val"):
+            if key not in manifest or not isinstance(manifest[key], list):
+                raise ValueError(f"Manifest must contain a '{key}' list")
+            if any(not isinstance(case_id, str) for case_id in manifest[key]):
+                raise ValueError(f"Manifest '{key}' IDs must be strings")
+            if len(manifest[key]) != len(set(manifest[key])):
+                raise ValueError(f"Duplicate patient IDs in manifest '{key}'")
+        selected_train = set(manifest["train"])
+        selected_val = set(manifest["val"])
+        if not selected_train or not selected_val:
+            raise ValueError("Manifest must select training and validation patients")
+        if selected_train & selected_val:
+            raise ValueError("Training and validation patients overlap in manifest")
+        if not selected_train <= train_ids or not selected_val <= val_ids:
+            raise ValueError("Manifest IDs must belong to their master split groups")
+        train_ids, val_ids = selected_train, selected_val
+        manifest_seed = manifest.get("seed")
+        print(f"Using selected patient subset from {args.manifest}")
+
     # Cache compressed NIfTI files for memory-mapped training access.
+    # prepare_files currently caches all downloaded patients, even though
+    # the model uses only the patients requested by the manifest.
     pairs = prepare_files(args.data, args.data / "nii_cache")
     train_pairs = [p for p in pairs if p[0].stem in train_ids]
     val_pairs = [p for p in pairs if p[0].stem in val_ids]
 
+    if args.manifest is not None:
+        # Never silently train on fewer patients than the manifest requested.
+        available_ids = {p[0].stem for p in pairs}
+        missing_train = sorted(train_ids - available_ids)
+        missing_val = sorted(val_ids - available_ids)
+        if missing_train or missing_val:
+            raise FileNotFoundError(
+                f"Missing selected patients: train={missing_train}, val={missing_val}"
+            )
     if not train_pairs or not val_pairs:
         raise ValueError("At least one downloaded training and validation case is required")
 
@@ -144,6 +187,8 @@ def main():
         "input_channels": channels,
         "train_ids": selected_train_ids,
         "val_ids": selected_val_ids,
+        "manifest": str(args.manifest) if args.manifest else None,
+        "manifest_seed": manifest_seed,
         "batch_size": BATCH_SIZE,
         "seed": SEED,
         "optimizer": "Adamax",
@@ -172,7 +217,13 @@ def main():
 
         with config_path.open() as f:
             saved_settings = json.load(f)
+        # A manifest can be copied to another machine or directory; the
+        # filename need not match, but selection mode and patient IDs must.
+        if bool(saved_settings.get("manifest")) != bool(settings["manifest"]):
+            raise ValueError("Cannot resume: manifest selection mode has changed")
         for key, value in settings.items():
+            if key == "manifest":
+                continue  # Absolute manifest paths may differ across machines.
             if saved_settings.get(key) != value:
                 raise ValueError(
                     f"Cannot resume: '{key}' differs from run_config.json. "
