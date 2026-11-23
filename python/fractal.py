@@ -6,7 +6,7 @@ def conv_block(x, filters): # This is for the convolution filters with in the fr
     conv1 = Conv2D(filters, kernel_size = (3, 3), padding="same")(x)
     bn1   = BatchNormalization(axis = 3)(conv1)
     bn1   = Activation("relu")(bn1)
-    return x
+    return bn1
 
 # My fractal functions
 def frac_pattern(x, filters):
@@ -125,6 +125,6 @@ def fractal_unet(input_size = (256, 256, 3)):
     bn9   = Activation("relu")(bn9)
     f9B   = frac_pattern(bn9, filters = 16)
 
-    conv10 = Conv2D(filters = 1, kernel_size = (1, 1), activation = "sigmoid")(f9B)
+    conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax")(f9B)
 
     return Model(inputs = [inputs], outputs = [conv10])
