@@ -1,3 +1,11 @@
+"""
+Data preparation functionality.
+
+- Restored multiclass labels 0-3, foreground-aware sampling, tumor oversampling, seeded random shuffling, and -54 to 242 HU window.
+- Preserved 2D/2.5D support, configurable data locations, and shared preprocessing function.
+
+Written with help from AI.
+"""
 
 from pathlib import Path
 import numpy as np
@@ -59,12 +67,14 @@ def prepare_files(data_dir, cache_dir="data/nii_cache"):
 
     return pairs
 
-def preprocess_slice(vol, z, dimension=True, min_clip=-1000, max_clip=1000, normalize=True):
+def preprocess_slice(vol, z, dimension=True, min_clip=-54, max_clip=242, normalize=True):
     """
     Preprocess three adjacent axial CT slices into one 2D or 2.5D input (dimension).
 
     Input: 3D CT volume (Z, H, W) and center-slice index z.
-    Output: (256, 256, 1) float32 array.
+    Output: (256, 256, 3) for 2.5D or (256, 256, 1) for 2D.
+
+    Default CT intensities range from -54 to 242 HU, in accordance with Myronenko et al.
 
     Refactored into a standalone function so training and evaluation can use the same process.
     """
@@ -80,8 +90,7 @@ def preprocess_slice(vol, z, dimension=True, min_clip=-1000, max_clip=1000, norm
         x = vol[z].astype(np.float32)[..., None]
 
 
-    # Example CT intensity window.
-    # Adjust for the anatomy being segmented.
+    # Clip CT intensities and normalize to [0, 1].
     x = np.clip(x, min_clip, max_clip)
     if normalize:
         x = (x - min_clip) / (max_clip - min_clip)
@@ -90,18 +99,24 @@ def preprocess_slice(vol, z, dimension=True, min_clip=-1000, max_clip=1000, norm
 
     return x
 
+
 def make_dataset(pairs, dimension=True, training=False, batch_size=1,
-                 min_clip=-1000, max_clip=1000, normalize=True):
+                 min_clip=-54, max_clip=242, normalize=True,
+                 neg_per_pos=0.25, tumor_repeat=2, seed=42):
     """
-    Generate 2D or 2.5D image stacks and center-slice masks.
+    Generate 2D or 2.5D image stacks and multiclass center-slice masks.
 
-    Assumes 2.5D dimension, 2D when dimension=False
-    Assumes volume shape (Z, H, W).
+    Input: (256, 256, 3) for 2.5D or (256, 256, 1) for 2D.
+    Target: (256, 256, 1) int32, with labels 0-3.
 
-    Input:  (256, 256, 3)
-    Target: (256, 256, 1)
+    When training=True:
+    - Keep every foreground-containing slice.
+    - Repeat tumor-containing slices tumor_repeat times per epoch.
+    - Sample neg_per_pos background-only slices per foreground slice.
+    - Shuffle selected slices using a seeded random generator.
 
-    This function was written with AI tools
+    When training=False:
+    - Use every slice exactly once, without sampling or shuffling.
     """
 
     indices = [(i, z)
@@ -111,17 +126,70 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
     if not indices:
         raise ValueError("No slices found")
 
+    if training:
+        # Identify slices containing foreground and tumor
+        has_fg = []
+        has_tumor = []
+
+        for _, mask_path, _ in pairs:
+            seg = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
+
+            has_fg.extend((seg > 0).any(axis=(1, 2)))
+            has_tumor.extend((seg == 2).any(axis=(1, 2)))
+
+        has_fg = np.array(has_fg)
+        has_tumor = np.array(has_tumor)
+
+        pos_idx = np.flatnonzero(has_fg)
+        neg_idx = np.flatnonzero(~has_fg)
+        tumor_idx = np.flatnonzero(has_tumor)
+
+        if len(pos_idx) == 0:
+            raise ValueError("No slices with foreground found")
+
+        # Sample fewer background-only slices
+        n_neg = min(int(neg_per_pos * len(pos_idx)), len(neg_idx))
+
+        # Each tumor-containing slice appears tumor_repeat times total
+        n_extra_tumor = max(tumor_repeat - 1, 0) * len(tumor_idx)
+
+        n_samples = len(pos_idx) + n_neg + n_extra_tumor
+
+        print(f"Foreground slices: {len(pos_idx)}")
+        print(f"Tumor slices: {len(tumor_idx)}")
+        print(f"Extra tumor samples: {n_extra_tumor}")
+
+    else:
+        n_samples = len(indices)
+
+    # Preserve random state across epochs
+    rng = np.random.default_rng(seed)
+
     def samples():
         images = [np.asanyarray(nib.load(str(p[0]), mmap=True).dataobj)
-                for p in pairs]
+                  for p in pairs]
 
         masks = [np.asanyarray(nib.load(str(p[1]), mmap=True).dataobj)
-                for p in pairs]
-
-        order = np.arange(len(indices))
+                 for p in pairs]
 
         if training:
-            np.random.default_rng().shuffle(order)
+            # Select background-only slices
+            chosen_neg = rng.choice(neg_idx, size=n_neg, replace=False)
+
+            # Include foreground, extra tumor, and selected background slices
+            extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
+
+            order = np.concatenate([
+                pos_idx,
+                extra_tumor,
+                chosen_neg
+            ])
+
+            rng.shuffle(order)
+
+        else:
+            # Validation uses every slice once
+            order = np.arange(len(indices))
 
         for k in order:
             i, z = indices[k]
@@ -129,20 +197,28 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
             vol = images[i]
             seg = masks[i]
 
-            x = preprocess_slice(vol, z, dimension, min_clip, max_clip, normalize)
+            # Shared 2D/2.5D preprocessing
+            x = preprocess_slice(
+                vol, z, dimension, min_clip, max_clip, normalize
+            )
 
-            # Binary segmentation of center slice.
-            y = (np.asarray(seg[z]) > 0).astype(np.float32)[..., None]
-
-            y = tf.image.resize(y, SIZE, method="nearest").numpy().astype(np.float32)
+            # Preserve multiclass labels: 0 background, 1 kidney,
+            # 2 tumor, 3 cyst
+            y = np.asarray(seg[z]).astype(np.int32)[..., None]
+            y = tf.image.resize(
+                y, SIZE, method="nearest"
+            ).numpy().astype(np.int32)
 
             yield x, y
 
     channels = 3 if dimension else 1
 
-    spec = (tf.TensorSpec((*SIZE, channels), tf.float32), tf.TensorSpec((*SIZE, 1), tf.float32))
+    spec = (
+        tf.TensorSpec((*SIZE, channels), tf.float32),
+        tf.TensorSpec((*SIZE, 1), tf.int32)
+    )
 
     ds = tf.data.Dataset.from_generator(samples, output_signature=spec)
-    ds = ds.apply(tf.data.experimental.assert_cardinality(len(indices)))
+    ds = ds.apply(tf.data.experimental.assert_cardinality(n_samples))
 
-    return (ds.batch(batch_size).prefetch(1), len(indices))
+    return (ds.batch(batch_size).prefetch(1), n_samples)
