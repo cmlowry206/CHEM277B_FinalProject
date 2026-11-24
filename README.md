@@ -47,23 +47,7 @@ python scripts/download_kits_subset.py --num-cases 30 --dir my_data
 
 The labeled patient IDs omit case_00300 through case_00399; the downloader selects actual available cases instead of assuming every number in the range exists. Downloading the full dataset requires substantial storage and time, especially once the NIfTI cache is generated.
 
-### Reproducible random subsets (recommended for experiments)
-
-The repository-root `splits.json` defines the fixed patient assignments: 391 training, 49 validation, and 49 held-out test cases. To randomly choose a specific number of patients within the fixed training and validation groups:
-
-```bash
-python scripts/download_kits_subset.py --num-train 80 --num-val 15 --dir data
-```
-
-This uses seed `123` for subset selection and writes:
-
-```bash
-subsets/subset_80train_15val_seed123.json
-```
-
-The manifest records the exact selected training and validation patient IDs. The held-out test cases are never selected by this mode. With the same master split and seed, increasing a requested count retains the patients selected by a smaller count. Manifests can be committed to Git; the CT data should not be.
-
-## 4. Dataset organization and patient splits
+## 4. Downloaded dataset organization
 
 By default, downloaded data are stored locally in the gitignored data/ directory:
 
@@ -77,20 +61,6 @@ data/
 │   └── ...
 └── nii_cache/
 ```
-
-Each CT image has a matching segmentation with the same filename. The pipeline decompresses downloaded NIfTI files into `nii_cache/` for memory-mapped slice access; this cache uses additional disk space.
-
-Keep the repository-root `splits.json` unchanged. It is the source of truth for patient-level training, validation, and test assignments. In the original master split, `case_00001` and `case_00008` were assigned to validation because they informed early model development. Using fixed assignments prevents patients from switching groups as additional cases are downloaded.
-
-`create_splits.py` produces an experiment-specific `splits.json` containing only locally downloaded cases, while preserving their master assignments:
-
-```bash
-python scripts/create_splits.py --data data --out data/experiments/unet_80_15/splits.json
-```
-
-The script creates the output directory if necessary, checks for matching segmentation files, and refuses to overwrite an existing split with different contents. You can supply a different master file with `--master` if needed. Derived splits do not necessarily have an 80/10/10 ratio because they reflect whichever master-assigned cases are downloaded.
-
-Difference between the two files: an experiment `splits.json` lists the downloaded patients and their permanent assignments; a subset manifest selects exactly which training/validation patients to use in a particular run. If `--manifest` is omitted, training uses all available training and validation patients listed in that experiment's splits.json.
 
 ## 5. Train and evaluate a U-Net
 
@@ -108,59 +78,38 @@ The shared pipeline clips CT intensities to −54 to 242 HU, normalizes them to 
 
 Both models use combined sparse categorical cross-entropy and foreground Dice loss, with soft foreground Dice and IoU monitored during training. Training uses Adamax (learning rate 0.001), batch size 1, and seed 42. The standard U-Net has encoder filters 16, 32, 64, 128, and 256 and a four-channel softmax output. The Fractal U-Net uses additional multi-path convolutional blocks.
 
-### Example: reproducible 80-train / 15-validation experiment
+### Training
 
-After downloading the cases with `--num-train 80 --num-val 15`, create a results directory's split file:
+After downloading the data, use `run.py` to train the model. The script will create a directory with the model itself and training results for logging metrics and configuration. The script will initialize a `splits.json` file that stores the training/validation/testing splits used for this model. If the directory and model already exist, the script will resume training on the existing model with the already created splits. The splits generation is seeded so that each split on a unique set of data (such as all data) will result in the exact same split of data.
 
+The `run.py` script takes the following arguments:
 ```bash
-python scripts/create_splits.py \
-    --data data \
-    --out data/experiments/unet_80_15/splits.json
+--data DATA             directory containing images/ and segmentations/         (default 'ProjectRoot/data')
+--num-cases NUM_CASES   optional number of cases to run from dataset            (default all cases in data directory)
+--epochs EPOCHS         number of ADDITIONAL epochs to train                    (default 1)
+--dir DIR               directory to save (or load) results and configurations  (default 'ProjectRoot/net_results')
+--run-fractal           use Fractal U-Net instead of standard U-Net             (default regular U-Net)
+--dim                   use 2.5D (three-slice) input                            (default 2D (one slice))
 ```
 
-Train the standard 2.5D U-Net for 10 epochs:
+Examples:
 
 ```bash
-python python/run.py \
-    --data data \
-    --dir data/experiments/unet_80_15 \
-    --manifest subsets/subset_80train_15val_seed123.json \
-    --dim \
-    --epochs 10
+# Train 2.5D U-Net for 10 epochs: (data in /data, results in unet_results/)
+python python/run.py --dim --epochs 10
+
+# Train 2D U-Net for 1 epoch, use custom data and results directories : (data in /my_data, results in my_unet_results/)
+python python/run.py --data ~/my_data --dir ~/my_unet_results
+
+# Train a small subset of the data in data/ for testing whether 2.5D Fractal U-Net works
+python python/run.py --num-cases 10 --run-fractal --dim
 ```
 
-`--data` defaults to the repository’s `data/` directory; `--dir` defaults to `unet_results/`. The chosen `--dir` must already contain `splits.json`; `create_splits.py` creates that directory in the example above. `--manifest` is optional, but recommended for controlled subset comparisons. Training verifies that all selected patients are present and belong to the correct split.
-
-Each invocation's `--epochs` value means additional epochs. The default is 1 epoch. To resume the same experiment for five more epochs, rerun the command with the same `--data`, `--dir`, `--manifest`, `--dim`, and architecture flags, but with `--epochs 5`. The script loads `latest_model.keras` with its saved optimizer state and appends to `history.csv`. `best_model.keras` is kept separately and updated only if validation loss improves. The script also checks the saved `run_config.json` to prevent accidentally changing architecture, dimensions, or patient cohorts when resuming. Use a new `--dir` for each different experiment.
-
-To train the Fractal U-Net on the same patients, create a separate experiment directory and use `--run-fractal`:
-
-```bash
-python scripts/create_splits.py \
-    --data data \
-    --out data/experiments/fractal_80_15/splits.json
-
-python python/run.py \
-    --data data \
-    --dir data/experiments/fractal_80_15 \
-    --manifest subsets/subset_80train_15val_seed123.json \
-    --run-fractal \
-    --dim \
-    --epochs 10
-```
+Each invocation's `--epochs` value means additional epochs. The default is 1 epoch. To resume the same experiment for five more epochs, rerun the command with the same arguments, but with `--epochs 5`. The script loads `latest_model.keras` with its saved optimizer state and appends to `history.csv`. `best_model.keras` is kept separately and updated only if validation loss improves. The script also checks the saved `run_config.json` to prevent accidentally changing settings on subsequent runs. Use a new `--dir` for each different experiment.
 
 ### Evaluate the best checkpoint
 
-Evaluate the standard U-Net experiment using the model with the lowest validation loss:
-
-```bash
-python python/evaluate_baseline.py \
-    --data data \
-    --dir data/experiments/unet_80_15 \
-    --manifest subsets/subset_80train_15val_seed123.json
-```
-
-Evaluation reads `run_config.json` to recover the exact validation patients, input dimensionality, and CT preprocessing settings. The optional `--manifest` verifies that the requested manifest matches the recorded cohorts. To reevaluate an experiment after results already exist, add `--overwrite-evaluation`.
+Evaluation reads `run_config.json` to recover the exact validation patients, input dimensionality, and CT preprocessing settings. To reevaluate an experiment after results already exist, add `--overwrite-evaluation`.
 
 The script reconstructs the complete 3D segmentation for each validation patient and computes hard, patient-level 3D Dice for kidney, tumor, and cyst; mean foreground Dice across applicable classes; and the three overlapping KiTS23 regions: kidney and masses (labels 1, 2, 3), kidney mass (labels 2, 3), and tumor (label 2). A missing class in both ground truth and prediction receives `NaN` rather than a misleading score. These evaluation metrics differ from the training-time, batch-level soft Dice and IoU.
 
@@ -180,6 +129,18 @@ data/experiments/unet_80_15/
 ```
 
 The overlay figures compare CT images with ground-truth and predicted masks. Saved checkpoints and NIfTI data should remain out of Git; the small JSON manifests and selected result summaries can be shared separately.
+
+Example evaluation commands:
+Evaluate the standard U-Net experiment using the model with the lowest validation loss:
+
+```bash
+# Evaluate model saved in default unet_results/ directory on data in default data/ directory:
+python python/evaluate.py
+
+# Evalute model save in non default location on data in non default location
+python python/evaluate.py --data ~my_data --dir ~my_unet_results
+```
+
 
 ### Previous baseline results (historical)
 An earlier 10-epoch 2.5D baseline used the first 30 downloaded cases, with 19 training patients and five validation patients under the fixed master assignments (six held-out test cases). Its mean patient-level validation Dice scores were:
