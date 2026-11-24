@@ -46,7 +46,8 @@ def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242, norma
 
         # Predict four class probabilities, resize to the original scan size,
         # and assign each voxel the most probable class.
-        probabilities = model(x, training=False)[0]
+        # Match the list-structured input used when constructing the model
+        probabilities = model([x], training=False)[0]
         probabilities = tf.image.resize(
             probabilities, (height, width), method="bilinear"
         )
