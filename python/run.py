@@ -21,7 +21,7 @@ import tensorflow as tf
 from tensorflow.keras.callbacks import CSVLogger, ModelCheckpoint
 from tensorflow.keras.optimizers import Adamax
 
-from common_tools import combined_loss, dice_coef, iou_coef
+from common_tools import *
 from data_prep import make_dataset, prepare_files
 from fractal import fractal_unet
 from unet import unet
@@ -70,8 +70,8 @@ def main():
         help=f"directory containing images/ and segmentations/ (default {DATA_DIR})",
     )
     parser.add_argument(
-        "--manifest", type=Path, default=None,
-        help="optional JSON manifest selecting exact train and validation patients",
+        "--num-cases", type=int, default=None,
+        help=f"optional number of cases to run from dataset (default all cases in {DATA_DIR})",
     )
     parser.add_argument(
         "--epochs", type=int, default=1,
@@ -96,8 +96,6 @@ def main():
 
     args.data = args.data.expanduser().resolve()
     args.dir = args.dir.expanduser().resolve()
-    if args.manifest is not None:
-        args.manifest = args.manifest.expanduser().resolve()
 
     splits_path = args.dir / "splits.json"
     latest_path = args.dir / "latest_model.keras"  # Resume from the latest epoch.
@@ -106,12 +104,13 @@ def main():
     config_path = args.dir / "run_config.json"
     legacy_path = args.dir / "unet.keras"
 
-    if not args.dir.is_dir() or not splits_path.is_file():
-        raise FileNotFoundError(
-            f"Create {args.dir} and put splits.json inside it before training."
-        )
     if not args.data.is_dir():
         raise FileNotFoundError(f"Data directory does not exist: {args.data}")
+
+    # not results directory, this is a new run, create directory
+    if not args.dir.is_dir():
+        args.dir.mkdir()
+        create_splits(args.data, splits_path, args.num_cases)
 
     # Load the split assignments used by this experiment.
     with splits_path.open() as f:
@@ -129,47 +128,13 @@ def main():
     if train_ids & val_ids or train_ids & test_ids or val_ids & test_ids:
         raise ValueError("Train, validation, and test splits must not overlap")
 
-    # A manifest selects an exact subset of the fixed master splits. Other
-    # downloaded patients must not enter this training/validation run.
-    manifest_seed = None
-    if args.manifest is not None:
-        with args.manifest.open() as f:
-            manifest = json.load(f)
-        for key in ("train", "val"):
-            if key not in manifest or not isinstance(manifest[key], list):
-                raise ValueError(f"Manifest must contain a '{key}' list")
-            if any(not isinstance(case_id, str) for case_id in manifest[key]):
-                raise ValueError(f"Manifest '{key}' IDs must be strings")
-            if len(manifest[key]) != len(set(manifest[key])):
-                raise ValueError(f"Duplicate patient IDs in manifest '{key}'")
-        selected_train = set(manifest["train"])
-        selected_val = set(manifest["val"])
-        if not selected_train or not selected_val:
-            raise ValueError("Manifest must select training and validation patients")
-        if selected_train & selected_val:
-            raise ValueError("Training and validation patients overlap in manifest")
-        if not selected_train <= train_ids or not selected_val <= val_ids:
-            raise ValueError("Manifest IDs must belong to their master split groups")
-        train_ids, val_ids = selected_train, selected_val
-        manifest_seed = manifest.get("seed")
-        print(f"Using selected patient subset from {args.manifest}")
-
     # Cache compressed NIfTI files for memory-mapped training access.
     # prepare_files currently caches all downloaded patients, even though
-    # the model uses only the patients requested by the manifest.
+    # the model uses only the patients requested by the args
     pairs = prepare_files(args.data, args.data / "nii_cache")
     train_pairs = [p for p in pairs if p[0].stem in train_ids]
     val_pairs = [p for p in pairs if p[0].stem in val_ids]
 
-    if args.manifest is not None:
-        # Never silently train on fewer patients than the manifest requested.
-        available_ids = {p[0].stem for p in pairs}
-        missing_train = sorted(train_ids - available_ids)
-        missing_val = sorted(val_ids - available_ids)
-        if missing_train or missing_val:
-            raise FileNotFoundError(
-                f"Missing selected patients: train={missing_train}, val={missing_val}"
-            )
     if not train_pairs or not val_pairs:
         raise ValueError("At least one downloaded training and validation case is required")
 
@@ -187,8 +152,6 @@ def main():
         "input_channels": channels,
         "train_ids": selected_train_ids,
         "val_ids": selected_val_ids,
-        "manifest": str(args.manifest) if args.manifest else None,
-        "manifest_seed": manifest_seed,
         "batch_size": BATCH_SIZE,
         "seed": SEED,
         "optimizer": "Adamax",

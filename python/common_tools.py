@@ -3,6 +3,8 @@
 """
 
 import tensorflow as tf
+import numpy as np
+import json
 
 # Replace three original binary functions from Markus' Unet architecture.ipynb notebook.
 def one_hot_labels(y_true):
@@ -97,3 +99,56 @@ def combined_loss(y_true, y_pred):
     )
 
     return tf.reduce_mean(cross_entropy) + dice_loss(y_true, y_pred)
+
+def create_splits(data_dir, splits_path, num_cases = None):
+    """
+        Creates a splits.json file (specified by splits_path) by iterating
+        over all the images in data_dir/images, shuffling them and assigning
+        each to be in a training, validation, and test group (80/10/10 split).
+        Optional num_cases arg specifies how many cases to add to the splits.json
+        If not provided, all cases will be added
+    """
+    # look in subfolder images
+    data = data_dir / "images"
+
+    # make sure data directory exists
+    if not data.is_dir():
+        raise FileNotFoundError(f"{data} does not exist")
+
+    images = [f.name.removesuffix('.nii.gz') for f in data.iterdir() if f.is_file()]
+
+    if num_cases is None:
+        num_cases = len(images)
+
+    if len(images) < num_cases:
+        raise ValueError(f"Need at least {num_cases} in data directory")
+
+    rng = np.random.default_rng(42)
+    rng.shuffle(images)
+
+    i = int(num_cases * 0.8)
+    j = i + int((num_cases - i) * 0.5)
+
+    # 80% training, 10% validation, 10% testing
+    train_ids = images[:i]
+    val_ids = images[i:j]
+    test_ids = images[j:num_cases]
+
+    # Sort IDs for readability
+    splits = {
+        "train": sorted(train_ids),
+        "val": sorted(val_ids),
+        "test": sorted(test_ids)
+    }
+
+    # Verify the split
+    assert len(set(train_ids + val_ids + test_ids)) == num_cases
+
+    # Save to JSON
+    with open(splits_path, "w") as f:
+        json.dump(splits, f, indent=4)
+
+    print(f"Saved splits to {splits_path}")
+    print(f"Training patients: {len(train_ids)}")
+    print(f"Validation patients: {len(val_ids)}")
+    print(f"Testing patients: {len(test_ids)}")
