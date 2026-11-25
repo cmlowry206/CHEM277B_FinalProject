@@ -2,7 +2,6 @@
 
 Each experiment has its own results directory containing splits.json, model
 checkpoints, training history, and a record of the training configuration.
-Optionally restrict training/validation to the patient IDs in a subset manifest.
 
 Written with help from AI tools.
 """
@@ -180,13 +179,9 @@ def main():
 
         with config_path.open() as f:
             saved_settings = json.load(f)
-        # A manifest can be copied to another machine or directory; the
-        # filename need not match, but selection mode and patient IDs must.
-        if bool(saved_settings.get("manifest")) != bool(settings["manifest"]):
-            raise ValueError("Cannot resume: manifest selection mode has changed")
+
+        # Validate configuration
         for key, value in settings.items():
-            if key == "manifest":
-                continue  # Absolute manifest paths may differ across machines.
             if saved_settings.get(key) != value:
                 raise ValueError(
                     f"Cannot resume: '{key}' differs from run_config.json. "
