@@ -1,5 +1,6 @@
 # Dataset files, NIfTI caches, and local experiments
 /data/
+/unet_results/
 
 # Medical imaging files
 *.nii
