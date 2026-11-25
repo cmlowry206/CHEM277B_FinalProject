@@ -1,5 +1,7 @@
 """
-    loss/metric loss/metric functions.
+Loss and create_splits functions.
+
+Written with AI help.
 """
 
 import tensorflow as tf
@@ -115,10 +117,22 @@ def create_splits(data_dir, splits_path, num_cases = None):
     if not data.is_dir():
         raise FileNotFoundError(f"{data} does not exist")
 
-    images = [f.name.removesuffix('.nii.gz') for f in data.iterdir() if f.is_file()]
+    # Sort the list first so that the same downloaded patient set and seed 42 produce the same split across different machines
+    # This does not guarantee cross-dataset-size consistency but we agreed that was fine since we are training on all the data
+    images = sorted(
+        f.name.removesuffix(".nii.gz")
+        for f in data.glob("case_*.nii.gz")
+        if f.is_file()
+    )
 
+    # Add a minimum check for the current 80/10/10 split logic
     if num_cases is None:
         num_cases = len(images)
+
+    if num_cases < 6:
+        raise ValueError(
+            "At least 6 cases are required for nonempty train, val, and test splits."
+        )
 
     if len(images) < num_cases:
         raise ValueError(f"Need at least {num_cases} in data directory")
