@@ -1,13 +1,10 @@
 """Download KiTS23 CT images and masks from the pinned Hugging Face dataset.
 
-Choose the first N available cases (or all), or sample a reproducible subset
-of the fixed training and validation splits. In the latter case, record the
-exact patient IDs in subsets/subset_<N>train_<M>val_seed123.json.
+Choose the first N available cases (or all).
 
 Examples (from the repository root):
     python scripts/download_kits_subset.py --num-cases 10
     python scripts/download_kits_subset.py --num-cases all --dir my_data
-    python scripts/download_kits_subset.py --num-train 80 --num-val 15 --dir my_data
 
 Written with assistance from AI tools.
 """
@@ -23,15 +20,26 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 
 DEFAULT_NUM_CASES = 10
-ALL_CASES = 589
+ALL_CASES = 589  # Upper bound of patient IDs, not the number of available patients
 
+# Validate input (prevent accidental large downloads by selecting 0 or negative number of cases)
 def parse_num_cases(value):
     if value.lower() == "all":
-        return ALL_CASES
+        return "all"
+
     try:
-        return int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("Must be an integer or 'all'")
+        count = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "Must be a positive integer or 'all'"
+        ) from exc
+
+    if count < 1:
+        raise argparse.ArgumentTypeError(
+            "--num-cases must be positive"
+        )
+
+    return count
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -50,6 +58,8 @@ def main():
     args = parser.parse_args()
 
     # Check every file exists in the repo before downloading anything
+    # This counts files, not complete patients
+    # However the pinned dataset is expected to contain complete pairs, so this shouldn't affect ordinary downloads
     available = set(
         HfApi().list_repo_files(REPO_ID, repo_type="dataset", revision=REPO_REVISION)
     )
@@ -62,9 +72,15 @@ def main():
             else:
                 files.append(path)
 
-        if len(files) == args.num_cases * 2:
+        if args.num_cases != "all" and len(files) == args.num_cases * 2:
             break
 
+    # Verify that the requested number of cases was found
+    if args.num_cases != "all" and len(files) != args.num_cases * 2:
+        parser.error(
+            f"Requested {args.num_cases} cases, but only "
+            f"{len(files) // 2} were found."
+        )
 
     Path(args.dir).mkdir(parents=True, exist_ok=True)
     for i, path in enumerate(files, start=1):
@@ -77,7 +93,7 @@ def main():
             local_dir=args.dir,
         )
 
-    print(f"\nDone. {args.num_cases} cases downloaded to {args.dir}")
+    print(f"\nDone. {len(files) // 2} cases downloaded to {args.dir}")
 
 if __name__ == "__main__":
     main()
