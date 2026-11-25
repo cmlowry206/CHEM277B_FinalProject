@@ -8,20 +8,21 @@ Written with help from AI tools.
 
 # Reduce TensorFlow warnings (2 = show errors, not warnings).
 import os
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import argparse
 import csv
 import json
 import math
 from pathlib import Path
+from time import perf_counter
 
 import tensorflow as tf
 from tensorflow.keras.callbacks import CSVLogger, ModelCheckpoint
 from tensorflow.keras.optimizers import Adamax
 
 from common_tools import *
-from data_prep import make_dataset, prepare_files
+from data_prep import make_dataset, prepare_training_cache
 from fractal import fractal_unet
 from unet import unet
 
@@ -88,6 +89,14 @@ def main():
         "--dim", action="store_true",
         help="use 2.5D (three-slice) input; default is 2D (one slice)",
     )
+    parser.add_argument(
+        "--slice-cache", type=Path,
+        help="preprocessed slice cache directory (default: slice_cache under --data)",
+    )
+    parser.add_argument(
+        "--require-gpu", action="store_true",
+        help="fail before preprocessing if TensorFlow cannot see a GPU",
+    )
     args = parser.parse_args()
 
     if args.epochs < 1:
@@ -105,6 +114,13 @@ def main():
 
     if not args.data.is_dir():
         raise FileNotFoundError(f"Data directory does not exist: {args.data}")
+
+    gpus = tf.config.list_physical_devices("GPU")
+    gpu_names = [tf.config.experimental.get_device_details(gpu).get("device_name", gpu.name)
+                 for gpu in gpus]
+    print(f"TensorFlow GPUs: {', '.join(gpu_names) or 'none'}", flush=True)
+    if not gpus and args.require_gpu:
+        raise RuntimeError("TensorFlow cannot see a GPU")
 
     # not results directory, this is a new run, create directory
     if not args.dir.is_dir():
@@ -127,18 +143,15 @@ def main():
     if train_ids & val_ids or train_ids & test_ids or val_ids & test_ids:
         raise ValueError("Train, validation, and test splits must not overlap")
 
-    # Cache compressed NIfTI files for memory-mapped training access.
-    # prepare_files currently caches all downloaded patients, even though
-    # the model uses only the patients requested by the args
-    pairs = prepare_files(args.data, args.data / "nii_cache")
-    train_pairs = [p for p in pairs if p[0].stem in train_ids]
-    val_pairs = [p for p in pairs if p[0].stem in val_ids]
-
-    if not train_pairs or not val_pairs:
+    downloaded_ids = {
+        path.name.removesuffix(".nii.gz")
+        for path in (args.data / "images").glob("*.nii.gz")
+    }
+    selected_train_ids = sorted(train_ids & downloaded_ids)
+    selected_val_ids = sorted(val_ids & downloaded_ids)
+    if not selected_train_ids or not selected_val_ids:
         raise ValueError("At least one downloaded training and validation case is required")
 
-    selected_train_ids = sorted(p[0].stem for p in train_pairs)
-    selected_val_ids = sorted(p[0].stem for p in val_pairs)
     print("Training cases:", selected_train_ids)
     print("Validation cases:", selected_val_ids)
 
@@ -201,22 +214,31 @@ def main():
             )
         completed_epochs, previous_best = 0, None
 
-    # Seed model initialization and the independently seeded data sampler.
+    cache_dir = args.slice_cache or args.data / "slice_cache"
+    cache_dir = cache_dir.expanduser().resolve()
+    cache_started = perf_counter()
+    print(f"Preparing slice cache in {cache_dir}", flush=True)
+    train_cases = prepare_training_cache(
+        args.data, selected_train_ids, cache_dir,
+        min_clip=MIN_CLIP, max_clip=MAX_CLIP, normalize=True,
+    )
+    val_cases = prepare_training_cache(
+        args.data, selected_val_ids, cache_dir,
+        min_clip=MIN_CLIP, max_clip=MAX_CLIP, normalize=True,
+    )
+    print(f"Slice cache ready in {perf_counter() - cache_started:.1f}s", flush=True)
+
     tf.keras.utils.set_random_seed(SEED)
     train_ds, n_train = make_dataset(
-        train_pairs, dimension=args.dim, training=True,
-        batch_size=BATCH_SIZE, min_clip=MIN_CLIP, max_clip=MAX_CLIP,
-        normalize=True, neg_per_pos=NEG_PER_POS,
-        tumor_repeat=TUMOR_REPEAT, seed=SEED,
+        train_cases, dimension=args.dim, training=True, batch_size=BATCH_SIZE,
+        neg_per_pos=NEG_PER_POS, tumor_repeat=TUMOR_REPEAT, seed=SEED,
     )
     val_ds, n_val = make_dataset(
-        val_pairs, dimension=args.dim, training=False,
-        batch_size=BATCH_SIZE, min_clip=MIN_CLIP, max_clip=MAX_CLIP,
-        normalize=True, seed=SEED,
+        val_cases, dimension=args.dim, training=False, batch_size=BATCH_SIZE, seed=SEED,
     )
     print(
-        f"Train: {len(train_pairs)} scans / {n_train} slices; "
-        f"validation: {len(val_pairs)} scans / {n_val} slices"
+        f"Train: {len(train_cases)} scans / {n_train} slices; "
+        f"validation: {len(val_cases)} scans / {n_val} slices"
     )
 
     if latest_path.exists():
@@ -255,6 +277,8 @@ def main():
             f"Model shape mismatch: input={model.input_shape}, "
             f"output={model.output_shape}, expected {channels} input / 4 output channels"
         )
+
+    print(f"Model variable device: {model.trainable_variables[0].handle.device}", flush=True)
 
     callbacks = [
         # Preserve the best validation loss across sessions. Without the

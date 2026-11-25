@@ -7,7 +7,9 @@ Data preparation functionality.
 Written with help from AI.
 """
 
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import numpy as np
 import nibabel as nib
 import tensorflow as tf
@@ -89,136 +91,148 @@ def preprocess_slice(vol, z, dimension=True, min_clip=-54, max_clip=242, normali
     else:
         x = vol[z].astype(np.float32)[..., None]
 
+    return _preprocess_images(x, min_clip, max_clip, normalize)
 
-    # Clip CT intensities and normalize to [0, 1].
-    x = np.clip(x, min_clip, max_clip)
+
+def _preprocess_images(images, min_clip, max_clip, normalize):
+    images = np.clip(images, min_clip, max_clip)
     if normalize:
-        x = (x - min_clip) / (max_clip - min_clip)
-
-    x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
-
-    return x
+        images = (images - min_clip) / (max_clip - min_clip)
+    return tf.image.resize(images, SIZE, method="bilinear").numpy()
 
 
-def make_dataset(pairs, dimension=True, training=False, batch_size=1,
-                 min_clip=-54, max_clip=242, normalize=True,
+def _source_version(path):
+    stat = path.stat()
+    return (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+
+
+def prepare_training_cache(data_dir, case_ids, cache_dir, *,
+                           min_clip=-54, max_clip=242, normalize=True):
+    data_dir = Path(data_dir)
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    record_type = np.dtype([
+        ("image", np.float32, SIZE),
+        ("mask", np.uint8, SIZE),
+        ("foreground", np.bool_),
+        ("tumor", np.bool_),
+    ], align=True)
+    settings = ("v1", SIZE, min_clip, max_clip, normalize)
+    cases = []
+
+    for case_id in sorted(case_ids):
+        image_path = data_dir / "images" / f"{case_id}.nii.gz"
+        mask_path = data_dir / "segmentations" / f"{case_id}.nii.gz"
+        version = (_source_version(image_path), _source_version(mask_path))
+        key = sha256(repr((version, settings)).encode()).hexdigest()[:20]
+        target = cache_dir / f"{case_id}-{key}.npy"
+
+        if not target.is_file():
+            with TemporaryDirectory(dir=cache_dir, prefix=".building-") as temp:
+                staging = Path(temp) / target.name
+                _write_cached_case(image_path, mask_path, staging, record_type,
+                                   min_clip, max_clip, normalize)
+                if version != (_source_version(image_path), _source_version(mask_path)):
+                    raise RuntimeError(f"Source files changed while caching {case_id}")
+                staging.replace(target)
+
+        cases.append(np.load(target, mmap_mode="r", allow_pickle=False))
+
+    return cases
+
+
+def _write_cached_case(image_path, mask_path, target, record_type,
+                       min_clip, max_clip, normalize):
+    image = nib.load(image_path)
+    mask = nib.load(mask_path)
+    if image.shape != mask.shape or len(image.shape) != 3:
+        raise ValueError(f"Shape mismatch for {image_path.name}: {image.shape} vs {mask.shape}")
+    if not np.allclose(image.affine, mask.affine, atol=1e-3):
+        raise ValueError(f"Affine mismatch for {image_path.name}")
+
+    images = np.asarray(image.dataobj, dtype=np.float32)
+    masks = np.asarray(mask.dataobj, dtype=np.uint8)
+    cache = np.lib.format.open_memmap(target, mode="w+", dtype=record_type,
+                                      shape=(len(images),))
+    with tf.device("/CPU:0"):
+        for start in range(0, len(images), 16):
+            end = start + 16
+            x = images[start:end, ..., None]
+            y = masks[start:end]
+            cache["image"][start:end] = _preprocess_images(
+                x, min_clip, max_clip, normalize
+            )[..., 0]
+            cache["mask"][start:end] = tf.image.resize(
+                y[..., None], SIZE, method="nearest"
+            ).numpy()[..., 0]
+            cache["foreground"][start:end] = (y > 0).any(axis=(1, 2))
+            cache["tumor"][start:end] = (y == 2).any(axis=(1, 2))
+    cache.flush()
+
+
+def make_dataset(cases, dimension=True, training=False, batch_size=1,
                  neg_per_pos=0.25, tumor_repeat=2, seed=42):
-    """
-    Generate 2D or 2.5D image stacks and multiclass center-slice masks.
+    lengths = [len(case) for case in cases]
+    offsets = np.cumsum([0, *lengths])
+    case_by_slice = np.repeat(np.arange(len(cases)), lengths)
 
-    Input: (256, 256, 3) for 2.5D or (256, 256, 1) for 2D.
-    Target: (256, 256, 1) int32, with labels 0-3.
-
-    When training=True:
-    - Keep every foreground-containing slice.
-    - Repeat tumor-containing slices tumor_repeat times per epoch.
-    - Sample neg_per_pos background-only slices per foreground slice.
-    - Shuffle selected slices using a seeded random generator.
-
-    When training=False:
-    - Use every slice exactly once, without sampling or shuffling.
-    """
-
-    indices = [(i, z)
-               for i, (_, _, depth) in enumerate(pairs)
-               for z in range(depth)]
-
-    if not indices:
+    if not len(case_by_slice):
         raise ValueError("No slices found")
 
     if training:
-        # Identify slices containing foreground and tumor
-        has_fg = []
-        has_tumor = []
-
-        for _, mask_path, _ in pairs:
-            seg = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
-
-            has_fg.extend((seg > 0).any(axis=(1, 2)))
-            has_tumor.extend((seg == 2).any(axis=(1, 2)))
-
-        has_fg = np.array(has_fg)
-        has_tumor = np.array(has_tumor)
-
+        has_fg = np.concatenate([case["foreground"] for case in cases])
         pos_idx = np.flatnonzero(has_fg)
         neg_idx = np.flatnonzero(~has_fg)
-        tumor_idx = np.flatnonzero(has_tumor)
-
-        if len(pos_idx) == 0:
+        tumor_idx = np.flatnonzero(np.concatenate([case["tumor"] for case in cases]))
+        if not len(pos_idx):
             raise ValueError("No slices with foreground found")
 
-        # Sample fewer background-only slices
         n_neg = min(int(neg_per_pos * len(pos_idx)), len(neg_idx))
-
-        # Each tumor-containing slice appears tumor_repeat times total
-        n_extra_tumor = max(tumor_repeat - 1, 0) * len(tumor_idx)
-
-        n_samples = len(pos_idx) + n_neg + n_extra_tumor
-
+        extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
+        n_samples = len(pos_idx) + n_neg + len(extra_tumor)
         print(f"Foreground slices: {len(pos_idx)}")
         print(f"Tumor slices: {len(tumor_idx)}")
-        print(f"Extra tumor samples: {n_extra_tumor}")
-
+        print(f"Extra tumor samples: {len(extra_tumor)}")
     else:
-        n_samples = len(indices)
+        n_samples = len(case_by_slice)
 
-    # Preserve random state across epochs
     rng = np.random.default_rng(seed)
+    channels = 3 if dimension else 1
+    image_shape = (*SIZE, channels)
+    mask_shape = (*SIZE, 1)
+    images = [case["image"] for case in cases]
+    masks = [case["mask"] for case in cases]
 
-    def samples():
-        images = [np.asanyarray(nib.load(str(p[0]), mmap=True).dataobj)
-                  for p in pairs]
-
-        masks = [np.asanyarray(nib.load(str(p[1]), mmap=True).dataobj)
-                 for p in pairs]
-
+    def batches():
         if training:
-            # Select background-only slices
             chosen_neg = rng.choice(neg_idx, size=n_neg, replace=False)
-
-            # Include foreground, extra tumor, and selected background slices
-            extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
-
-            order = np.concatenate([
-                pos_idx,
-                extra_tumor,
-                chosen_neg
-            ])
-
+            order = np.concatenate([pos_idx, extra_tumor, chosen_neg])
             rng.shuffle(order)
-
         else:
-            # Validation uses every slice once
-            order = np.arange(len(indices))
+            order = np.arange(len(case_by_slice))
 
-        for k in order:
-            i, z = indices[k]
-
-            vol = images[i]
-            seg = masks[i]
-
-            # Shared 2D/2.5D preprocessing
-            x = preprocess_slice(
-                vol, z, dimension, min_clip, max_clip, normalize
-            )
-
-            # Preserve multiclass labels: 0 background, 1 kidney,
-            # 2 tumor, 3 cyst
-            y = np.asarray(seg[z]).astype(np.int32)[..., None]
-            y = tf.image.resize(
-                y, SIZE, method="nearest"
-            ).numpy().astype(np.int32)
-
+        ordered_cases = case_by_slice[order]
+        ordered_slices = order - offsets[ordered_cases]
+        for start in range(0, n_samples, batch_size):
+            end = min(start + batch_size, n_samples)
+            x = np.empty((end - start, *image_shape), dtype=np.float32)
+            y = np.empty((end - start, *mask_shape), dtype=np.int32)
+            batch_indices = zip(ordered_cases[start:end], ordered_slices[start:end])
+            for row, (i, z) in enumerate(batch_indices):
+                if dimension:
+                    x[row, ..., 0] = images[i][max(z - 1, 0)]
+                    x[row, ..., 1] = images[i][z]
+                    x[row, ..., 2] = images[i][min(z + 1, lengths[i] - 1)]
+                else:
+                    x[row, ..., 0] = images[i][z]
+                y[row, ..., 0] = masks[i][z]
             yield x, y
 
-    channels = 3 if dimension else 1
-
     spec = (
-        tf.TensorSpec((*SIZE, channels), tf.float32),
-        tf.TensorSpec((*SIZE, 1), tf.int32)
+        tf.TensorSpec((None, *image_shape), tf.float32),
+        tf.TensorSpec((None, *mask_shape), tf.int32),
     )
-
-    ds = tf.data.Dataset.from_generator(samples, output_signature=spec)
-    ds = ds.apply(tf.data.experimental.assert_cardinality(n_samples))
-
-    return (ds.batch(batch_size).prefetch(1), n_samples)
+    ds = tf.data.Dataset.from_generator(batches, output_signature=spec)
+    n_batches = (n_samples + batch_size - 1) // batch_size
+    ds = ds.apply(tf.data.experimental.assert_cardinality(n_batches))
+    return ds.prefetch(tf.data.AUTOTUNE), n_samples
