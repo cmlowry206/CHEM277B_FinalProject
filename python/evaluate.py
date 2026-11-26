@@ -1,4 +1,4 @@
-"""Evaluate a trained 2D/2.5D multiclass KiTS23 model on its validation patients.
+"""Evaluate a trained 2D/2.5D multiclass KiTS23 model on its validation or held-out test patients.
 
 Loads the best checkpoint and training configuration from the experiment directory,
 reconstructs full-volume predictions, and saves per-patient Dice and overlays.
@@ -190,6 +190,44 @@ def evaluate_scan(predict_batch, case, image_path, mask_path, *,
     return scores, kits_scores
 
 
+def select_patient_ids(config, splits, split):
+    for name in ("train", "val", "test"):
+        ids = splits.get(name)
+        if not isinstance(ids, list):
+            raise ValueError(f"splits.json must contain a '{name}' list")
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"Duplicate patient IDs in '{name}' split")
+
+    val_ids = config.get("val_ids")
+    if not isinstance(val_ids, list) or not val_ids:
+        raise ValueError("run_config.json must contain at least one validation patient")
+    val_set = set(val_ids)
+    if len(val_ids) != len(val_set):
+        raise ValueError("Duplicate validation patient IDs in run_config.json")
+    train_ids = config.get("train_ids", [])
+    if not isinstance(train_ids, list):
+        raise ValueError("run_config.json must contain a 'train_ids' list")
+    train_set = set(train_ids)
+    if train_set & val_set:
+        raise ValueError("Training and validation patients overlap in run_config.json")
+
+    if not val_set.issubset(splits["val"]):
+        raise ValueError("Recorded validation patients no longer match splits.json")
+    if val_set.intersection(splits["train"]) or val_set.intersection(splits["test"]):
+        raise ValueError("A validation patient appears in training/test splits")
+    if split == "val":
+        return val_ids
+
+    if not train_set or not train_set.issubset(splits["train"]):
+        raise ValueError("Recorded training patients are missing or no longer match splits.json")
+    test_ids = splits["test"]
+    if not test_ids:
+        raise ValueError("splits.json must contain at least one test patient")
+    if set(test_ids) & (train_set | set(splits["train"]) | set(splits["val"])):
+        raise ValueError("A test patient appears in training/validation splits")
+    return test_ids
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -201,8 +239,12 @@ def main():
         help=f"experiment directory containing run_config.json and best_model.keras (default {MODEL_DIR})",
     )
     parser.add_argument(
+        "--split", "--splits", choices=("val", "test"), default="val",
+        help="patient split to evaluate (default: val)",
+    )
+    parser.add_argument(
         "--overwrite-evaluation", action="store_true",
-        help="allow replacing existing metrics.csv and validation overlay figures",
+        help="allow replacing metrics and overlay figures for the selected split",
     )
     parser.add_argument(
         "--slice-cache", type=Path,
@@ -222,8 +264,9 @@ def main():
     config_path = args.dir / "run_config.json"
     splits_path = args.dir / "splits.json"
     model_path = args.dir / "best_model.keras"
-    metrics_path = args.dir / "metrics.csv"
-    figures_dir = args.dir / "figures"
+    output_prefix = "test_" if args.split == "test" else ""
+    metrics_path = args.dir / f"{output_prefix}metrics.csv"
+    figures_dir = args.dir / f"{output_prefix}figures"
 
     # These three files identify the exact trained experiment to evaluate.
     for path in (config_path, splits_path, model_path):
@@ -244,31 +287,26 @@ def main():
     channels = 3 if dimension else 1
     if config.get("input_channels") != channels:
         raise ValueError("run_config.json has inconsistent input dimensions")
-    for name in ("min_clip", "max_clip", "normalize", "val_ids"):
+    for name in ("min_clip", "max_clip", "normalize"):
         if name not in config:
             raise ValueError(f"Missing '{name}' in {config_path}")
 
-    val_ids = config["val_ids"]
-    if not isinstance(val_ids, list) or not val_ids:
-        raise ValueError("run_config.json must contain at least one validation patient")
-    if len(val_ids) != len(set(val_ids)):
-        raise ValueError("Duplicate validation patient IDs in run_config.json")
-    train_ids = set(config.get("train_ids", []))
-    if train_ids & set(val_ids):
-        raise ValueError("Training and validation patients overlap in run_config.json")
-
     with splits_path.open() as f:
         splits = json.load(f)
-    # A subset may use fewer patients than the master split, but every
-    # selected validation patient must still belong to the validation split.
-    if not set(val_ids).issubset(set(splits["val"])):
-        raise ValueError("Recorded validation patients no longer match splits.json")
-    if set(val_ids) & set(splits["train"] + splits["test"]):
-        raise ValueError("A validation patient appears in training/test splits")
+    patient_ids = select_patient_ids(config, splits, args.split)
+    patient_paths = [
+        (case_id, args.data / "images" / f"{case_id}.nii.gz",
+         args.data / "segmentations" / f"{case_id}.nii.gz")
+        for case_id in patient_ids
+    ]
+    missing = [case_id for case_id, image_path, mask_path in patient_paths
+               if not image_path.is_file() or not mask_path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing images or masks for {args.split} patients: {', '.join(missing)}")
 
     # Check for existing outputs BEFORE running potentially lengthy inference.
     existing = [p for p in [metrics_path] + [
-        figures_dir / f"{case_id}_overlay.png" for case_id in val_ids
+        figures_dir / f"{case_id}_overlay.png" for case_id in patient_ids
     ] if p.exists()]
     if existing and not args.overwrite_evaluation:
         raise FileExistsError(
@@ -278,14 +316,14 @@ def main():
         )
 
     cache_dir = (args.slice_cache or args.data / "slice_cache").expanduser().resolve()
-    ordered_ids = sorted(val_ids)
+    ordered_ids = sorted(patient_ids)
     cases = prepare_training_cache(
         args.data, ordered_ids, cache_dir,
         min_clip=config["min_clip"], max_clip=config["max_clip"],
         normalize=config["normalize"],
     )
     cases_by_id = dict(zip(ordered_ids, cases, strict=True))
-    print("Validation cases:", val_ids)
+    print(f"Evaluation split: {args.split}; cases: {patient_ids}")
     print(f"Inference batch size: {args.batch_size}")
 
     # Best validation-loss checkpoint for scoring, not latest resume checkpoint.
@@ -299,14 +337,12 @@ def main():
     predict_batch = make_predict_batch(model)
     figures_dir.mkdir(parents=True, exist_ok=True)
     rows = []
-    for case_id in val_ids:
-        image_path = args.data / "images" / f"{case_id}.nii.gz"
+    for case_id, image_path, mask_path in patient_paths:
         cached_image = args.data / "nii_cache" / "images" / f"{case_id}.nii"
         if cached_image.is_file() and cached_image.stat().st_mtime_ns >= image_path.stat().st_mtime_ns:
             image_path = cached_image
         scores, kits_scores = evaluate_scan(
-            predict_batch, cases_by_id[case_id], image_path,
-            args.data / "segmentations" / f"{case_id}.nii.gz",
+            predict_batch, cases_by_id[case_id], image_path, mask_path,
             dimension=dimension, batch_size=args.batch_size,
             save_path=figures_dir / f"{case_id}_overlay.png",
         )
