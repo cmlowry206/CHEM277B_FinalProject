@@ -20,41 +20,41 @@ import nibabel as nib
 import numpy as np
 import tensorflow as tf
 
-from data_prep import prepare_files, preprocess_slice
+from data_prep import SIZE, make_dataset, prepare_training_cache
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 MODEL_DIR = PROJECT_ROOT / "unet_results"
+DEFAULT_BATCH_SIZE = 16
 
 
-def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242, normalize=True):
-    """Predict integer labels for each axial slice and reconstruct a 3D volume.
+def make_predict_batch(model):
+    channels = model.input_shape[-1]
 
-    Uses the same 2D/2.5D input and CT normalization settings as training.
-    Input volume and output predictions both have shape (Z, H, W).
-    """
-    depth, height, width = vol.shape
-    prediction = np.zeros((depth, height, width), dtype=np.uint8)
+    @tf.function(input_signature=[
+        tf.TensorSpec((None, *SIZE, channels), tf.float32),
+        tf.TensorSpec((2,), tf.int32),
+    ])
+    def predict_batch(images, native_size):
+        probabilities, = tf.nest.flatten(model([images], training=False))
+        probabilities = tf.image.resize(probabilities, native_size, method="bilinear")
+        return tf.cast(tf.argmax(probabilities, axis=-1), tf.uint8)
 
-    for z in range(depth):
-        # Match the input channels and CT window used during training.
-        x = preprocess_slice(
-            vol, z, dimension=dimension, min_clip=min_clip,
-            max_clip=max_clip, normalize=normalize,
-        )
-        x = x[None, ...]  # Add batch dimension.
+    return predict_batch
 
-        # Predict four class probabilities, resize to the original scan size,
-        # and assign each voxel the most probable class.
-        # Match the list-structured input used when constructing the model
-        probabilities = model([x], training=False)[0]
-        probabilities = tf.image.resize(
-            probabilities, (height, width), method="bilinear"
-        )
-        prediction[z] = tf.argmax(
-            probabilities, axis=-1
-        ).numpy().astype(np.uint8)
 
+def predict_volume(predict_batch, case, native_shape, *, dimension, batch_size):
+    if len(case) != native_shape[0]:
+        raise ValueError("Cached and native volumes have different slice counts")
+    dataset, _ = make_dataset([case], dimension=dimension, batch_size=batch_size)
+    prediction = np.empty(native_shape, dtype=np.uint8)
+    native_size = tf.constant(native_shape[1:], dtype=tf.int32)
+    start = 0
+    for images, _ in dataset:
+        labels = predict_batch(images, native_size).numpy()
+        end = start + len(labels)
+        prediction[start:end] = labels
+        start = end
     return prediction
 
 
@@ -154,18 +154,11 @@ def plot_overlay(vol, y_true, y_pred, z, save_path=None):
     plt.close(fig)
 
 
-def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
-                  dimension=True, min_clip=-54, max_clip=242, normalize=True):
-    """Predict a full scan and calculate patient-level Dice metrics."""
-    image_path = Path(image_path)
-    mask_path = Path(mask_path)
-
-    vol = np.asanyarray(nib.load(str(image_path), mmap=True).dataobj)
-    y_true = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
-
+def evaluate_scan(predict_batch, case, image_path, mask_path, *,
+                  dimension, batch_size, save_path):
+    y_true = np.ascontiguousarray(nib.load(mask_path).dataobj, dtype=np.uint8)
     y_pred = predict_volume(
-        model, vol, dimension=dimension, min_clip=min_clip,
-        max_clip=max_clip, normalize=normalize,
+        predict_batch, case, y_true.shape, dimension=dimension, batch_size=batch_size,
     )
 
     for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
@@ -186,21 +179,13 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
     for name, score in kits_scores.items():
         print(f"{name}: {score:.4f}")
 
-    if plot:
-        # Prefer a tumor slice for the overlay; otherwise use any foreground.
-        tumor_slices = np.flatnonzero(np.any(y_true == 2, axis=(1, 2)))
-        if len(tumor_slices) > 0:
-            z = int(tumor_slices[len(tumor_slices) // 2])
-        else:
-            foreground_slices = np.flatnonzero(
-                np.any(y_true > 0, axis=(1, 2))
-            )
-            z = (
-                int(foreground_slices[len(foreground_slices) // 2])
-                if len(foreground_slices) > 0
-                else vol.shape[0] // 2
-            )
-        plot_overlay(vol, y_true, y_pred, z, save_path=save_path)
+    tumor_slices = np.flatnonzero(np.any(y_true == 2, axis=(1, 2)))
+    foreground_slices = tumor_slices if len(tumor_slices) else np.flatnonzero(
+        np.any(y_true > 0, axis=(1, 2))
+    )
+    z = (int(foreground_slices[len(foreground_slices) // 2])
+         if len(foreground_slices) else y_true.shape[0] // 2)
+    plot_overlay(nib.load(image_path).dataobj, y_true, y_pred, z, save_path=save_path)
 
     return scores, kits_scores
 
@@ -219,7 +204,18 @@ def main():
         "--overwrite-evaluation", action="store_true",
         help="allow replacing existing metrics.csv and validation overlay figures",
     )
+    parser.add_argument(
+        "--slice-cache", type=Path,
+        help="preprocessed slice cache directory (default: slice_cache under --data)",
+    )
+    parser.add_argument(
+        "--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
+        help=f"inference batch size (default: {DEFAULT_BATCH_SIZE})",
+    )
     args = parser.parse_args()
+
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
 
     args.data = args.data.expanduser().resolve()
     args.dir = args.dir.expanduser().resolve()
@@ -281,18 +277,16 @@ def main():
             + ". Pass --overwrite-evaluation to replace them."
         )
 
-    # prepare_files may cache all downloaded cases; only the recorded
-    # validation patients below will be passed to model evaluation.
-    pairs = prepare_files(args.data, args.data / "nii_cache")
-    pairs_by_id = {image_path.stem: (image_path, mask_path)
-                   for image_path, mask_path, _ in pairs}
-    missing = sorted(set(val_ids) - set(pairs_by_id))
-    if missing:
-        raise FileNotFoundError(
-            "Missing downloaded validation patients: " + ", ".join(missing)
-        )
-    val_pairs = [(case_id, *pairs_by_id[case_id]) for case_id in val_ids]
+    cache_dir = (args.slice_cache or args.data / "slice_cache").expanduser().resolve()
+    ordered_ids = sorted(val_ids)
+    cases = prepare_training_cache(
+        args.data, ordered_ids, cache_dir,
+        min_clip=config["min_clip"], max_clip=config["max_clip"],
+        normalize=config["normalize"],
+    )
+    cases_by_id = dict(zip(ordered_ids, cases, strict=True))
     print("Validation cases:", val_ids)
+    print(f"Inference batch size: {args.batch_size}")
 
     # Best validation-loss checkpoint for scoring, not latest resume checkpoint.
     model = tf.keras.models.load_model(model_path, compile=False)
@@ -302,17 +296,19 @@ def main():
             f"output={model.output_shape}; expected {channels} input and 4 output channels"
         )
 
+    predict_batch = make_predict_batch(model)
     figures_dir.mkdir(parents=True, exist_ok=True)
     rows = []
-    for case_id, image_path, mask_path in val_pairs:
+    for case_id in val_ids:
+        image_path = args.data / "images" / f"{case_id}.nii.gz"
+        cached_image = args.data / "nii_cache" / "images" / f"{case_id}.nii"
+        if cached_image.is_file() and cached_image.stat().st_mtime_ns >= image_path.stat().st_mtime_ns:
+            image_path = cached_image
         scores, kits_scores = evaluate_scan(
-            model, image_path, mask_path,
-            plot=True,
+            predict_batch, cases_by_id[case_id], image_path,
+            args.data / "segmentations" / f"{case_id}.nii.gz",
+            dimension=dimension, batch_size=args.batch_size,
             save_path=figures_dir / f"{case_id}_overlay.png",
-            dimension=dimension,
-            min_clip=config["min_clip"],
-            max_clip=config["max_clip"],
-            normalize=config["normalize"],
         )
         row = {"case": case_id, **scores}
         row.update({f"kits_{name}": score for name, score in kits_scores.items()})
