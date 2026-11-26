@@ -29,7 +29,7 @@ The pipeline uses Python, TensorFlow/Keras, NumPy, NiBabel, Matplotlib, and Hugg
 
 ## 3. Download the dataset
 
-The download script retrieves original CT images and matching segmentation masks from a pinned revision of the [KiTS-Challenge-Imaging dataset on Hugging Face](https://huggingface.co/datasets/neheller/KiTS-Challenge-Imaging). Previously downloaded files are reused by the Hugging Face Hub.
+The download script retrieves original CT images and matching segmentation masks from a pinned revision of the [KiTS-Challenge-Imaging dataset on Hugging Face](https://huggingface.co/datasets/neheller/KiTS-Challenge-Imaging). The downloader creates `data/` by default and reuses files already downloaded.
 
 For a quick local subset, download the first 10 available patients (default) or specify a count:
 
@@ -45,11 +45,11 @@ python scripts/download_kits_subset.py --num-cases all
 python scripts/download_kits_subset.py --num-cases 30 --dir my_data
 ```
 
-The labeled patient IDs omit case_00300 through case_00399; the downloader selects actual available cases instead of assuming every number in the range exists. Downloading the full dataset requires substantial storage and time, especially once the NIfTI cache is generated.
+The labeled patient IDs omit case_00300 through case_00399. The downloader selects available cases. Allow disk space for both the downloads and the preprocessed slice cache.
 
 ## 4. Downloaded dataset organization
 
-By default, downloaded data are stored locally in the gitignored data/ directory:
+The gitignored `data/` directory contains the downloaded scans, masks, and generated cache.
 
 ```text
 data/
@@ -59,8 +59,12 @@ data/
 ├── segmentations/
 │   ├── case_00000.nii.gz
 │   └── ...
-└── nii_cache/
+└── slice_cache/
 ```
+
+Training and evaluation preprocess missing cases in parallel and save resized
+images and masks in `slice_cache/` under the selected data directory. Later
+runs reuse the cache, including across 2D and 2.5D experiments.
 
 ## 5. Train and evaluate a U-Net
 
@@ -76,71 +80,82 @@ Use `--dim` for 2.5D input: three neighboring axial CT slices predict the center
 
 The shared pipeline clips CT intensities to −54 to 242 HU, normalizes them to [0, 1], and uses integer multiclass masks. During training, it retains all foreground-containing slices, repeats tumor-containing slices twice per epoch, and samples background-only slices at a ratio of 0.25 per foreground slice. Validation uses every slice once, without sampling or shuffling.
 
-Both models use combined sparse categorical cross-entropy and foreground Dice loss, with soft foreground Dice and IoU monitored during training. Training uses Adamax (learning rate 0.001), batch size 1, and seed 42. The standard U-Net has encoder filters 16, 32, 64, 128, and 256 and a four-channel softmax output. The Fractal U-Net uses additional multi-path convolutional blocks.
+Both models use combined sparse categorical cross-entropy and foreground Dice loss, with soft foreground Dice and IoU monitored during training. Training uses Adamax (learning rate 0.001) and seed 42. The default training settings are batch size 1 and float32. Validation during training uses batch size 1. The standard U-Net has encoder filters 16, 32, 64, 128, and 256 and a four-channel softmax output. The Fractal U-Net uses additional multi-path convolutional blocks.
 
 ### Training
 
-After downloading the data, use `run.py` to train the model. The script will create a directory with the model itself and training results for logging metrics and configuration. The script will initialize a `splits.json` file that stores the training/validation/testing splits used for this model. If the directory and model already exist, the script will resume training on the existing model with the already created splits. The splits generation is seeded so that each split on a unique set of data (such as all data) will result in the exact same split of data.
+After downloading the data, run `python/run.py` from the repository root.
+For a new experiment, choose a `--dir` that does not exist yet and let the
+script create it. If you choose a nested path, its parent directory must
+exist. The script writes a seeded patient split to `splits.json` in that
+experiment directory. The same downloaded patient IDs and `--num-cases`
+setting produce the same split. An existing experiment directory must
+contain `splits.json`, which the script reuses.
 
-The `run.py` script takes the following arguments:
+| Option | Behavior and default |
+| --- | --- |
+| `--data DATA` | Dataset containing `images/` and `segmentations/`. Defaults to `data/`. |
+| `--dir DIR` | Experiment directory. Defaults to `unet_results/`. |
+| `--num-cases N` | Number of patients in a new split. Defaults to all downloaded patients. |
+| `--epochs N` | Additional epochs to train. Defaults to 1. |
+| `--run-fractal` | Selects Fractal U-Net. The default is standard U-Net. |
+| `--dim` | Selects 2.5D input. The default is 2D. |
+| `--batch-size N` | Training batch size. Defaults to 1. |
+| `--precision POLICY` | `float32` or `mixed_float16`. Defaults to `float32`. |
+| `--require-gpu` | Stops before preprocessing if TensorFlow cannot see a GPU. |
+| `--cache-workers N` | Parallel cache workers. Defaults to 6. |
+| `--slice-cache DIR` | Sets the cache location. Defaults to `slice_cache/` under `--data`. |
+
+Train a fresh 2D U-Net experiment with mixed FP16 on a GPU.
+
 ```bash
---data DATA             directory containing images/ and segmentations/         (default 'ProjectRoot/data')
---num-cases NUM_CASES   optional number of cases to run from dataset            (default all cases in data directory)
---epochs EPOCHS         number of ADDITIONAL epochs to train                    (default 1)
---dir DIR               directory to save (or load) results and configurations  (default 'ProjectRoot/net_results')
---run-fractal           use Fractal U-Net instead of standard U-Net             (default regular U-Net)
---dim                   use 2.5D (three-slice) input                            (default 2D (one slice))
+python python/run.py --dir data/unet_2d_fp16 --epochs 10 \
+  --batch-size 8 --precision mixed_float16 --require-gpu
 ```
 
-Examples:
+Run a small 2.5D Fractal experiment on a ten-patient subset.
 
 ```bash
-# Train 2.5D U-Net for 10 epochs: (data in /data, results in unet_results/)
-python python/run.py --dim --epochs 10
-
-# Train 2D U-Net for 1 epoch, use custom data and results directories : (data in /my_data, results in my_unet_results/)
-python python/run.py --data ~/my_data --dir ~/my_unet_results
-
-# Train a small subset of the data in data/ for testing whether 2.5D Fractal U-Net works
-python python/run.py --num-cases 10 --run-fractal --dim
+python python/run.py --dir data/fractal_25d_smoke --num-cases 10 --run-fractal --dim
 ```
 
 Each invocation's `--epochs` value means additional epochs. The default is 1 epoch. To resume the same experiment for five more epochs, rerun the command with the same arguments, but with `--epochs 5`. The script loads `latest_model.keras` with its saved optimizer state and appends to `history.csv`. `best_model.keras` is kept separately and updated only if validation loss improves. The script also checks the saved `run_config.json` to prevent accidentally changing settings on subsequent runs. Use a new `--dir` for each different experiment.
 
 ### Evaluate the best checkpoint
 
-Evaluation reads `run_config.json` to recover the exact validation patients, input dimensionality, and CT preprocessing settings. To reevaluate an experiment after results already exist, add `--overwrite-evaluation`.
+Evaluation loads `best_model.keras`, selected by validation loss. It reads the
+saved input dimensions and preprocessing settings from `run_config.json`
+and uses the same data and slice cache as training. Inference defaults to
+batch size 16, configurable with `--batch-size`.
 
-The script reconstructs the complete 3D segmentation for each validation patient and computes hard, patient-level 3D Dice for kidney, tumor, and cyst; mean foreground Dice across applicable classes; and the three overlapping KiTS23 regions: kidney and masses (labels 1, 2, 3), kidney mass (labels 2, 3), and tumor (label 2). A missing class in both ground truth and prediction receives `NaN` rather than a misleading score. These evaluation metrics differ from the training-time, batch-level soft Dice and IoU.
+| Split | Patients | Outputs inside `--dir` |
+| --- | --- | --- |
+| `--split val` (default) | Validation IDs recorded in `run_config.json` | `metrics.csv` and `figures/` |
+| `--split test` | Held-out test IDs from `splits.json` | `test_metrics.csv` and `test_figures/` |
 
-Each experiment keeps its results together:
-
-```text
-data/experiments/unet_80_15/
-├── splits.json
-├── run_config.json
-├── history.csv
-├── best_model.keras
-├── latest_model.keras
-├── metrics.csv
-└── figures/
-    ├── case_XXXXX_overlay.png
-    └── ...
-```
-
-The overlay figures compare CT images with ground-truth and predicted masks. Saved checkpoints and NIfTI data should remain out of Git; the small JSON manifests and selected result summaries can be shared separately.
-
-Example evaluation commands:
-Evaluate the standard U-Net experiment using the model with the lowest validation loss:
+Use the same `--dir` and `--data` as training. If you set a custom
+`--slice-cache` during training, pass it here too. Add
+`--overwrite-evaluation` to replace existing outputs for the selected
+split. Run the test evaluation after the model and evaluation settings
+are finalized.
 
 ```bash
-# Evaluate model saved in default unet_results/ directory on data in default data/ directory:
-python python/evaluate.py
-
-# Evalute model save in non default location on data in non default location
-python python/evaluate.py --data ~my_data --dir ~my_unet_results
+python python/evaluate.py --dir data/unet_2d_fp16
+python python/evaluate.py --dir data/unet_2d_fp16 --split test
 ```
 
+The script reconstructs a native-resolution 3D segmentation per patient
+and computes hard Dice for kidney, tumor, cyst, and three KiTS23 regions.
+The regions are kidney and masses (labels 1, 2, 3), kidney mass (labels 2,
+3), and tumor (label 2). Mean foreground Dice averages the available
+class scores. A class missing from both ground truth and prediction
+receives `NaN`. Overlays show the CT image beside the ground truth and
+prediction. The experiment also contains `splits.json`,
+`run_config.json`, `history.csv`, and both checkpoints.
+
+Keep checkpoints, downloaded data, and generated caches out of Git.
+Share selected result summaries separately from the active experiment
+directories.
 
 ### Previous baseline results (historical)
 An earlier 10-epoch 2.5D baseline used the first 30 downloaded cases, with 19 training patients and five validation patients under the fixed master assignments (six held-out test cases). Its mean patient-level validation Dice scores were:
