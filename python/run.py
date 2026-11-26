@@ -22,7 +22,7 @@ from tensorflow.keras.callbacks import CSVLogger, ModelCheckpoint
 from tensorflow.keras.optimizers import Adamax
 
 from common_tools import *
-from data_prep import make_dataset, prepare_training_cache
+from data_prep import DEFAULT_CACHE_WORKERS, make_dataset, prepare_training_cache
 from fractal import fractal_unet
 from unet import unet
 
@@ -94,6 +94,10 @@ def main():
         help="preprocessed slice cache directory (default: slice_cache under --data)",
     )
     parser.add_argument(
+        "--cache-workers", type=int, default=DEFAULT_CACHE_WORKERS,
+        help=f"parallel slice cache workers (default: {DEFAULT_CACHE_WORKERS})",
+    )
+    parser.add_argument(
         "--require-gpu", action="store_true",
         help="fail before preprocessing if TensorFlow cannot see a GPU",
     )
@@ -106,6 +110,9 @@ def main():
         help="training precision (default: float32)",
     )
     args = parser.parse_args()
+
+    if args.cache_workers < 1:
+        parser.error("--cache-workers must be at least 1")
 
     if args.batch_size < 1:
         parser.error("--batch-size must be at least 1")
@@ -229,14 +236,14 @@ def main():
     cache_dir = args.slice_cache or args.data / "slice_cache"
     cache_dir = cache_dir.expanduser().resolve()
     cache_started = perf_counter()
-    print(f"Preparing slice cache in {cache_dir}", flush=True)
+    print(f"Preparing slice cache in {cache_dir} with {args.cache_workers} workers", flush=True)
     train_cases = prepare_training_cache(
         args.data, selected_train_ids, cache_dir,
-        min_clip=MIN_CLIP, max_clip=MAX_CLIP, normalize=True,
+        min_clip=MIN_CLIP, max_clip=MAX_CLIP, normalize=True, workers=args.cache_workers,
     )
     val_cases = prepare_training_cache(
         args.data, selected_val_ids, cache_dir,
-        min_clip=MIN_CLIP, max_clip=MAX_CLIP, normalize=True,
+        min_clip=MIN_CLIP, max_clip=MAX_CLIP, normalize=True, workers=args.cache_workers,
     )
     print(f"Slice cache ready in {perf_counter() - cache_started:.1f}s", flush=True)
 

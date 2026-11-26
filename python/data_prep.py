@@ -7,6 +7,7 @@ Data preparation functionality.
 Written with help from AI.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ import nibabel as nib
 import tensorflow as tf
 
 SIZE = (256, 256)
+DEFAULT_CACHE_WORKERS = 6
 
 def prepare_files(data_dir, cache_dir="data/nii_cache"):
     """
@@ -107,7 +109,11 @@ def _source_version(path):
 
 
 def prepare_training_cache(data_dir, case_ids, cache_dir, *,
-                           min_clip=-54, max_clip=242, normalize=True):
+                           min_clip=-54, max_clip=242, normalize=True,
+                           workers=DEFAULT_CACHE_WORKERS):
+    if workers < 1:
+        raise ValueError("Cache workers must be at least 1")
+
     data_dir = Path(data_dir)
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -118,9 +124,8 @@ def prepare_training_cache(data_dir, case_ids, cache_dir, *,
         ("tumor", np.bool_),
     ], align=True)
     settings = ("v1", SIZE, min_clip, max_clip, normalize)
-    cases = []
 
-    for case_id in sorted(case_ids):
+    def load_case(case_id):
         image_path = data_dir / "images" / f"{case_id}.nii.gz"
         mask_path = data_dir / "segmentations" / f"{case_id}.nii.gz"
         version = (_source_version(image_path), _source_version(mask_path))
@@ -136,9 +141,14 @@ def prepare_training_cache(data_dir, case_ids, cache_dir, *,
                     raise RuntimeError(f"Source files changed while caching {case_id}")
                 staging.replace(target)
 
-        cases.append(np.load(target, mmap_mode="r", allow_pickle=False))
+        return np.load(target, mmap_mode="r", allow_pickle=False)
 
-    return cases
+    ordered_ids = sorted(case_ids)
+    if workers == 1:
+        return [load_case(case_id) for case_id in ordered_ids]
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(load_case, ordered_ids))
 
 
 def _write_cached_case(image_path, mask_path, target, record_type,
