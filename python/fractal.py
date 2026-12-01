@@ -81,8 +81,8 @@ def fractal_unet(input_size = (256, 256, 3)):
     bn5   = Activation("relu")(conv5)
     f5A   = frac_pattern(bn5, filters = 256)
     conv5 = Conv2D(filters = 256, kernel_size = (3, 3), padding = "same")(f5A)
-    #bn5   = BatchNormalization(axis = 3)(conv5)
-    bn5   = Activation("relu")(conv5)
+    bn5   = BatchNormalization(axis = 3)(conv5)
+    bn5   = Activation("relu")(bn5)
     f5B   = frac_pattern(bn5, filters = 256)
 
     """ Now UpConvolution / Decoder Leg will begin, so start with Conv2DTranspose
