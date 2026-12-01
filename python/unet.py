@@ -79,6 +79,6 @@ def unet(input_size = (256, 256, 3)):
     bn9   = Activation("relu")(bn9)
 
     # Final U-Net output layer is four channel softmax (class probabilities for each pixel)
-    conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax")(bn9)
+    conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax", dtype = "float32")(bn9)
 
     return Model(inputs = [inputs], outputs = [conv10])

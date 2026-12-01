@@ -100,6 +100,21 @@ def preprocess_slice(vol, z, dimension=True, min_clip=-54, max_clip=242, normali
     return x
 
 
+def prepare_inputs(pairs, min_clip=-54, max_clip=242, normalize=True):
+    """Prepare each slice once before model.fit, not during"""
+    cases = []
+    for image_path, mask_path, depth in pairs:
+        vol = np.asanyarray(nib.load(str(image_path), mmap=True).dataobj)
+        seg = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
+        images = np.empty((depth, *SIZE), dtype=np.float32)
+        masks = np.empty((depth, *SIZE), dtype=np.uint8)
+        for z in range(depth):
+            images[z] = preprocess_slice(vol, z, False, min_clip, max_clip, normalize)[..., 0]
+            masks[z] = tf.image.resize(seg[z][..., None], SIZE, method="nearest").numpy()[..., 0]
+        cases.append((images, masks))
+    return cases
+
+
 def make_dataset(pairs, dimension=True, training=False, batch_size=1,
                  min_clip=-54, max_clip=242, normalize=True,
                  neg_per_pos=0.25, tumor_repeat=2, seed=42):
@@ -162,16 +177,12 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
     else:
         n_samples = len(indices)
 
+    prepared = prepare_inputs(pairs, min_clip, max_clip, normalize)
+
     # Preserve random state across epochs
     rng = np.random.default_rng(seed)
 
     def samples():
-        images = [np.asanyarray(nib.load(str(p[0]), mmap=True).dataobj)
-                  for p in pairs]
-
-        masks = [np.asanyarray(nib.load(str(p[1]), mmap=True).dataobj)
-                 for p in pairs]
-
         if training:
             # Select background-only slices
             chosen_neg = rng.choice(neg_idx, size=n_neg, replace=False)
@@ -194,20 +205,12 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
         for k in order:
             i, z = indices[k]
 
-            vol = images[i]
-            seg = masks[i]
-
-            # Shared 2D/2.5D preprocessing
-            x = preprocess_slice(
-                vol, z, dimension, min_clip, max_clip, normalize
-            )
-
-            # Preserve multiclass labels: 0 background, 1 kidney,
-            # 2 tumor, 3 cyst
-            y = np.asarray(seg[z]).astype(np.int32)[..., None]
-            y = tf.image.resize(
-                y, SIZE, method="nearest"
-            ).numpy().astype(np.int32)
+            vol, seg = prepared[i]
+            if dimension:
+                x = np.stack([vol[max(z-1, 0)], vol[z], vol[min(z+1, len(vol)-1)]], axis=-1)
+            else:
+                x = vol[z][..., None]
+            y = seg[z].astype(np.int32)[..., None]
 
             yield x, y
 

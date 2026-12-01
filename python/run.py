@@ -31,7 +31,7 @@ MODEL_DIR = PROJECT_ROOT / "unet_results"
 
 # Keep these settings consistent across architecture comparisons.
 SEED = 42
-BATCH_SIZE = 1
+DEFAULT_BATCH_SIZE = 1
 LEARNING_RATE = 0.001
 MIN_CLIP = -54
 MAX_CLIP = 242
@@ -88,7 +88,11 @@ def main():
         "--dim", action="store_true",
         help="use 2.5D (three-slice) input; default is 2D (one slice)",
     )
+    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument("--precision", choices=("float32", "mixed_float16"), default="float32")
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
 
     if args.epochs < 1:
         parser.error("--epochs must be at least 1")
@@ -151,7 +155,8 @@ def main():
         "input_channels": channels,
         "train_ids": selected_train_ids,
         "val_ids": selected_val_ids,
-        "batch_size": BATCH_SIZE,
+        "batch_size": args.batch_size,
+        "precision": args.precision,
         "seed": SEED,
         "optimizer": "Adamax",
         "learning_rate": LEARNING_RATE,
@@ -180,6 +185,7 @@ def main():
         with config_path.open() as f:
             saved_settings = json.load(f)
 
+        saved_settings.setdefault("precision", "float32")
         # Validate configuration
         for key, value in settings.items():
             if saved_settings.get(key) != value:
@@ -203,15 +209,16 @@ def main():
 
     # Seed model initialization and the independently seeded data sampler.
     tf.keras.utils.set_random_seed(SEED)
+    tf.keras.mixed_precision.set_global_policy(args.precision)
     train_ds, n_train = make_dataset(
         train_pairs, dimension=args.dim, training=True,
-        batch_size=BATCH_SIZE, min_clip=MIN_CLIP, max_clip=MAX_CLIP,
+        batch_size=args.batch_size, min_clip=MIN_CLIP, max_clip=MAX_CLIP,
         normalize=True, neg_per_pos=NEG_PER_POS,
         tumor_repeat=TUMOR_REPEAT, seed=SEED,
     )
     val_ds, n_val = make_dataset(
         val_pairs, dimension=args.dim, training=False,
-        batch_size=BATCH_SIZE, min_clip=MIN_CLIP, max_clip=MAX_CLIP,
+        batch_size=args.batch_size, min_clip=MIN_CLIP, max_clip=MAX_CLIP,
         normalize=True, seed=SEED,
     )
     print(
@@ -237,8 +244,11 @@ def main():
         input_size = (256, 256, channels)
         model = (fractal_unet(input_size=input_size)
                  if args.run_fractal else unet(input_size=input_size))
+        optimizer = Adamax(learning_rate=LEARNING_RATE)
+        if args.precision == "mixed_float16":
+            optimizer = tf.keras.mixed_precision.LossScaleOptimizer(optimizer)
         model.compile(
-            optimizer=Adamax(learning_rate=LEARNING_RATE),
+            optimizer=optimizer,
             loss=combined_loss,
             metrics=[iou_coef, dice_coef],
         )

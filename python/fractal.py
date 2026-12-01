@@ -125,6 +125,6 @@ def fractal_unet(input_size = (256, 256, 3)):
     bn9   = Activation("relu")(bn9)
     f9B   = frac_pattern(bn9, filters = 16)
 
-    conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax")(f9B)
+    conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax", dtype = "float32")(f9B)
 
     return Model(inputs = [inputs], outputs = [conv10])
