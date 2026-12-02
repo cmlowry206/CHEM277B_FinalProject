@@ -1,4 +1,4 @@
-"""Evaluate a trained 2D/2.5D multiclass KiTS23 model on its validation patients.
+"""Evaluate a trained 2D/2.5D multiclass KiTS23 model on validation or test patients.
 
 Loads the best checkpoint and training configuration from the experiment directory,
 reconstructs full-volume predictions, and saves per-patient Dice and overlays.
@@ -226,8 +226,12 @@ def main():
         help=f"experiment directory containing run_config.json and best_model.keras (default {MODEL_DIR})",
     )
     parser.add_argument(
+        "--split", choices=("val", "test"), default="val",
+        help="patient split to evaluate (default: val)",
+    )
+    parser.add_argument(
         "--overwrite-evaluation", action="store_true",
-        help="allow replacing existing metrics.csv and validation overlay figures",
+        help="allow replacing existing metrics and overlay figures for the selected split",
     )
     parser.add_argument(
         "--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
@@ -242,8 +246,11 @@ def main():
     config_path = args.dir / "run_config.json"
     splits_path = args.dir / "splits.json"
     model_path = args.dir / "best_model.keras"
-    metrics_path = args.dir / "metrics.csv"
-    figures_dir = args.dir / "figures"
+    is_test = args.split == "test"
+    split_label = "Test" if is_test else "Validation"
+    prefix = "test_" if is_test else ""
+    metrics_path = args.dir / f"{prefix}metrics.csv"
+    figures_dir = args.dir / f"{prefix}figures"
 
     # These three files identify the exact trained experiment to evaluate.
     for path in (config_path, splits_path, model_path):
@@ -279,16 +286,30 @@ def main():
 
     with splits_path.open() as f:
         splits = json.load(f)
+    split_train_ids = set(splits["train"])
+    split_val_ids = set(splits["val"])
+    test_ids = splits["test"]
+    if is_test and (not isinstance(test_ids, list) or not test_ids
+                    or len(set(test_ids)) != len(test_ids)):
+        raise ValueError("Test split must contain a nonempty list of unique patient IDs")
     # A subset may use fewer patients than the master split, but every
     # selected validation patient must still belong to the validation split.
-    if not set(val_ids).issubset(set(splits["val"])):
+    if not set(val_ids).issubset(split_val_ids):
         raise ValueError("Recorded validation patients no longer match splits.json")
-    if set(val_ids) & set(splits["train"] + splits["test"]):
+    if set(val_ids) & (split_train_ids | set(test_ids)):
         raise ValueError("A validation patient appears in training/test splits")
+
+    patient_ids = val_ids
+    if is_test:
+        if not train_ids or not train_ids.issubset(split_train_ids):
+            raise ValueError("Recorded training patients are missing or no longer match splits.json")
+        if set(test_ids) & (split_train_ids | split_val_ids):
+            raise ValueError("A test patient appears in training/validation splits")
+        patient_ids = test_ids
 
     # Check for existing outputs BEFORE running potentially lengthy inference.
     existing = [p for p in [metrics_path] + [
-        figures_dir / f"{case_id}_overlay.png" for case_id in val_ids
+        figures_dir / f"{case_id}_overlay.png" for case_id in patient_ids
     ] if p.exists()]
     if existing and not args.overwrite_evaluation:
         raise FileExistsError(
@@ -297,18 +318,16 @@ def main():
             + ". Pass --overwrite-evaluation to replace them."
         )
 
-    # prepare_files may cache all downloaded cases; only the recorded
-    # validation patients below will be passed to model evaluation.
     pairs = prepare_files(args.data, args.data / "nii_cache")
     pairs_by_id = {image_path.stem: (image_path, mask_path)
                    for image_path, mask_path, _ in pairs}
-    missing = sorted(set(val_ids) - set(pairs_by_id))
+    missing = sorted(set(patient_ids) - set(pairs_by_id))
     if missing:
         raise FileNotFoundError(
-            "Missing downloaded validation patients: " + ", ".join(missing)
+            f"Missing downloaded {split_label.lower()} patients: " + ", ".join(missing)
         )
-    val_pairs = [(case_id, *pairs_by_id[case_id]) for case_id in val_ids]
-    print("Validation cases:", val_ids)
+    selected_pairs = [(case_id, *pairs_by_id[case_id]) for case_id in patient_ids]
+    print(f"{split_label} cases:", patient_ids)
 
     # Best validation-loss checkpoint for scoring, not latest resume checkpoint.
     model = tf.keras.models.load_model(model_path, compile=False)
@@ -320,7 +339,7 @@ def main():
 
     figures_dir.mkdir(parents=True, exist_ok=True)
     rows = []
-    for case_id, image_path, mask_path in val_pairs:
+    for case_id, image_path, mask_path in selected_pairs:
         scores, kits_scores = evaluate_scan(
             model, image_path, mask_path,
             plot=True,
