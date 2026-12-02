@@ -20,14 +20,16 @@ import nibabel as nib
 import numpy as np
 import tensorflow as tf
 
-from data_prep import prepare_files, preprocess_slice
+from data_prep import SIZE, prepare_files, preprocess_slice
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 MODEL_DIR = PROJECT_ROOT / "unet_results"
+DEFAULT_BATCH_SIZE = 8
 
 
-def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242, normalize=True):
+def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242,
+                   normalize=True, *, batch_size=DEFAULT_BATCH_SIZE):
     """Predict integer labels for each axial slice and reconstruct a 3D volume.
 
     Uses the same 2D/2.5D input and CT normalization settings as training.
@@ -35,25 +37,32 @@ def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242, norma
     """
     depth, height, width = vol.shape
     prediction = np.zeros((depth, height, width), dtype=np.uint8)
+    prepared = np.empty((depth, *SIZE), dtype=np.float32)
 
     for z in range(depth):
-        # Match the input channels and CT window used during training.
-        x = preprocess_slice(
-            vol, z, dimension=dimension, min_clip=min_clip,
+        prepared[z] = preprocess_slice(
+            vol, z, dimension=False, min_clip=min_clip,
             max_clip=max_clip, normalize=normalize,
-        )
-        x = x[None, ...]  # Add batch dimension.
+        )[..., 0]
 
-        # Predict four class probabilities, resize to the original scan size,
-        # and assign each voxel the most probable class.
-        # Match the list-structured input used when constructing the model
-        probabilities = model([x], training=False)[0]
+    for start in range(0, depth, batch_size):
+        end = min(start + batch_size, depth)
+        if dimension:
+            centers = np.arange(start, end)
+            images = np.stack((
+                prepared[np.maximum(centers - 1, 0)],
+                prepared[start:end],
+                prepared[np.minimum(centers + 1, depth - 1)],
+            ), axis=-1)
+        else:
+            images = prepared[start:end, ..., None]
+
+        probabilities, = tf.nest.flatten(model([images], training=False))
         probabilities = tf.image.resize(
             probabilities, (height, width), method="bilinear"
         )
-        prediction[z] = tf.argmax(
-            probabilities, axis=-1
-        ).numpy().astype(np.uint8)
+        labels = tf.argmax(probabilities, axis=-1, output_type=tf.int32)
+        prediction[start:end] = tf.cast(labels, tf.uint8).numpy()
 
     return prediction
 
@@ -155,7 +164,8 @@ def plot_overlay(vol, y_true, y_pred, z, save_path=None):
 
 
 def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
-                  dimension=True, min_clip=-54, max_clip=242, normalize=True):
+                  dimension=True, min_clip=-54, max_clip=242, normalize=True,
+                  *, batch_size=DEFAULT_BATCH_SIZE):
     """Predict a full scan and calculate patient-level Dice metrics."""
     image_path = Path(image_path)
     mask_path = Path(mask_path)
@@ -165,7 +175,7 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
 
     y_pred = predict_volume(
         model, vol, dimension=dimension, min_clip=min_clip,
-        max_clip=max_clip, normalize=normalize,
+        max_clip=max_clip, normalize=normalize, batch_size=batch_size,
     )
 
     for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
@@ -219,7 +229,13 @@ def main():
         "--overwrite-evaluation", action="store_true",
         help="allow replacing existing metrics.csv and validation overlay figures",
     )
+    parser.add_argument(
+        "--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
+        help=f"inference batch size (default: {DEFAULT_BATCH_SIZE})",
+    )
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
 
     args.data = args.data.expanduser().resolve()
     args.dir = args.dir.expanduser().resolve()
@@ -313,6 +329,7 @@ def main():
             min_clip=config["min_clip"],
             max_clip=config["max_clip"],
             normalize=config["normalize"],
+            batch_size=args.batch_size,
         )
         row = {"case": case_id, **scores}
         row.update({f"kits_{name}": score for name, score in kits_scores.items()})
