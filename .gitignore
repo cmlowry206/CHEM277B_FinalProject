@@ -1,23 +1,14 @@
-# Dataset files, NIfTI caches, and local experiments
+# Local data and default experiment output
 /data/
 /unet_results/
 
-# Medical imaging files
+# Medical images and model checkpoints
 *.nii
 *.nii.gz
-
-# Python runtime cache
-__pycache__/
-*.py[cod]
-
-# Jupyter checkpoints
-.ipynb_checkpoints/
-
-# Trained Keras models
 *.keras
 
-# Temporary integration smoke tests
-/results/unet/smoke_test_*/
-
-# macOS files
+# Python, Jupyter, and macOS artifacts
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
 .DS_Store

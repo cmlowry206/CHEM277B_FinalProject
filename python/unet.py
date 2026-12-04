@@ -2,7 +2,6 @@
     Standard Unet architecture
 """
 
-import tensorflow as tf
 from tensorflow.keras.layers import Input, Activation, BatchNormalization, Conv2D, Conv2DTranspose, MaxPooling2D, concatenate
 from tensorflow.keras.models import Model
 

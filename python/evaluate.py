@@ -41,7 +41,7 @@ def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242,
 
     for z in range(depth):
         prepared[z] = preprocess_slice(
-            vol, z, dimension=False, min_clip=min_clip,
+            vol[z], min_clip=min_clip,
             max_clip=max_clip, normalize=normalize,
         )[..., 0]
 
@@ -58,6 +58,9 @@ def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242,
             images = prepared[start:end, ..., None]
 
         probabilities, = tf.nest.flatten(model([images], training=False))
+        probabilities = tf.debugging.check_numerics(
+            probabilities, f"Non-finite model probabilities in batch starting at slice {start}"
+        )
         probabilities = tf.image.resize(
             probabilities, (height, width), method="bilinear"
         )
@@ -65,6 +68,13 @@ def predict_volume(model, vol, dimension=True, min_clip=-54, max_clip=242,
         prediction[start:end] = tf.cast(labels, tf.uint8).numpy()
 
     return prediction
+
+
+def dice_overlap(true_mask, pred_mask):
+    total = np.count_nonzero(true_mask) + np.count_nonzero(pred_mask)
+    if total == 0:
+        return np.nan
+    return 2 * np.count_nonzero(true_mask & pred_mask) / total
 
 
 def dice_per_class(y_true, y_pred):
@@ -75,20 +85,11 @@ def dice_per_class(y_true, y_pred):
     if y_true.shape != y_pred.shape:
         raise ValueError("Ground truth and prediction shapes must match.")
 
-    scores = {}
     class_names = {1: "kidney", 2: "tumor", 3: "cyst"}
-
-    for label, name in class_names.items():
-        true_mask = (y_true == label)
-        pred_mask = (y_pred == label)
-        n_true = np.count_nonzero(true_mask)
-        n_pred = np.count_nonzero(pred_mask)
-
-        if n_true + n_pred == 0:
-            scores[name] = np.nan
-        else:
-            intersection = np.count_nonzero(true_mask & pred_mask)
-            scores[name] = 2 * intersection / (n_true + n_pred)
+    scores = {
+        name: dice_overlap(y_true == label, y_pred == label)
+        for label, name in class_names.items()
+    }
 
     valid_scores = [score for score in scores.values() if not np.isnan(score)]
     scores["mean_foreground"] = (
@@ -97,8 +98,8 @@ def dice_per_class(y_true, y_pred):
     return scores
 
 
-def dice_kits23(y_true, y_pred):
-    """Calculate hard 3D Dice for the three overlapping KiTS23 regions.
+def dice_kits23(y_true, y_pred, *, tumor_dice):
+    """Score the KiTS23 regions, reusing the per-class tumor Dice.
 
     Returns NaN when a region is absent from both volumes.
     """
@@ -108,26 +109,15 @@ def dice_kits23(y_true, y_pred):
     regions = {
         "kidney_and_masses": [1, 2, 3],
         "kidney_mass": [2, 3],
-        "tumor": [2],
     }
-    scores = {}
-
-    for name, labels in regions.items():
-        true_mask = np.isin(y_true, labels)
-        pred_mask = np.isin(y_pred, labels)
-        n_true = np.count_nonzero(true_mask)
-        n_pred = np.count_nonzero(pred_mask)
-
-        if n_true + n_pred == 0:
-            scores[name] = np.nan
-        else:
-            intersection = np.count_nonzero(true_mask & pred_mask)
-            scores[name] = 2 * intersection / (n_true + n_pred)
-
-    return scores
+    scores = {
+        name: dice_overlap(np.isin(y_true, labels), np.isin(y_pred, labels))
+        for name, labels in regions.items()
+    }
+    return {**scores, "tumor": tumor_dice}
 
 
-def plot_overlay(vol, y_true, y_pred, z, save_path=None):
+def plot_overlay(vol, y_true, y_pred, z, save_path):
     """Display a CT slice alongside ground-truth and prediction overlays."""
     if not (0 <= z < vol.shape[0]):
         raise ValueError("Slice index is outside the volume.")
@@ -158,12 +148,11 @@ def plot_overlay(vol, y_true, y_pred, z, save_path=None):
         ax.axis("off")
 
     plt.tight_layout()
-    if save_path is not None:
-        plt.savefig(save_path, dpi=150, bbox_inches="tight")
+    plt.savefig(save_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
-def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
+def evaluate_scan(model, image_path, mask_path, save_path=None,
                   dimension=True, min_clip=-54, max_clip=242, normalize=True,
                   *, batch_size=DEFAULT_BATCH_SIZE):
     """Predict a full scan and calculate patient-level Dice metrics."""
@@ -173,21 +162,15 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
     vol = np.asanyarray(nib.load(str(image_path), mmap=True).dataobj)
     y_true = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
 
+    print(f"\nScan: {image_path.stem}")
     y_pred = predict_volume(
         model, vol, dimension=dimension, min_clip=min_clip,
         max_clip=max_clip, normalize=normalize, batch_size=batch_size,
     )
 
-    for name, lab in {"kidney": 1, "tumor": 2, "cyst": 3}.items():
-        print(
-            f"{name}: GT voxels {np.count_nonzero(y_true == lab)}, "
-            f"pred voxels {np.count_nonzero(y_pred == lab)}"
-        )
-
     scores = dice_per_class(y_true, y_pred)
-    kits_scores = dice_kits23(y_true, y_pred)
+    kits_scores = dice_kits23(y_true, y_pred, tumor_dice=scores["tumor"])
 
-    print(f"\nScan: {image_path.stem}")
     print("\nPer-class Dice:")
     for name, score in scores.items():
         print(f"{name}: {score:.4f}")
@@ -196,7 +179,7 @@ def evaluate_scan(model, image_path, mask_path, plot=True, save_path=None,
     for name, score in kits_scores.items():
         print(f"{name}: {score:.4f}")
 
-    if plot:
+    if save_path is not None:
         # Prefer a tumor slice for the overlay; otherwise use any foreground.
         tumor_slices = np.flatnonzero(np.any(y_true == 2, axis=(1, 2)))
         if len(tumor_slices) > 0:
@@ -318,17 +301,6 @@ def main():
             + ". Pass --overwrite-evaluation to replace them."
         )
 
-    pairs = prepare_files(args.data, args.data / "nii_cache")
-    pairs_by_id = {image_path.stem: (image_path, mask_path)
-                   for image_path, mask_path, _ in pairs}
-    missing = sorted(set(patient_ids) - set(pairs_by_id))
-    if missing:
-        raise FileNotFoundError(
-            f"Missing downloaded {split_label.lower()} patients: " + ", ".join(missing)
-        )
-    selected_pairs = [(case_id, *pairs_by_id[case_id]) for case_id in patient_ids]
-    print(f"{split_label} cases:", patient_ids)
-
     # Best validation-loss checkpoint for scoring, not latest resume checkpoint.
     model = tf.keras.models.load_model(model_path, compile=False)
     if model.input_shape[-1] != channels or model.output_shape[-1] != 4:
@@ -337,12 +309,15 @@ def main():
             f"output={model.output_shape}; expected {channels} input and 4 output channels"
         )
 
+    pairs = prepare_files(args.data, args.data / "nii_cache", patient_ids=patient_ids)
+    selected_pairs = [(image.stem, image, mask) for image, mask, _ in pairs]
+    print(f"{split_label} cases:", patient_ids)
+
     figures_dir.mkdir(parents=True, exist_ok=True)
     rows = []
     for case_id, image_path, mask_path in selected_pairs:
         scores, kits_scores = evaluate_scan(
             model, image_path, mask_path,
-            plot=True,
             save_path=figures_dir / f"{case_id}_overlay.png",
             dimension=dimension,
             min_clip=config["min_clip"],

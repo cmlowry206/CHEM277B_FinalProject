@@ -18,6 +18,13 @@ def one_hot_labels(y_true):
     y_true = tf.cast(tf.squeeze(y_true, axis=-1), tf.int32)
     return tf.one_hot(y_true, depth=4, dtype=tf.float32)
 
+
+def mean_present_foreground(one_hot, scores):
+    present = tf.reduce_sum(one_hot, axis=[0, 1, 2])[1:] > 0
+    mask = tf.cast(present, tf.float32)
+    return tf.math.divide_no_nan(tf.reduce_sum(scores[1:] * mask), tf.reduce_sum(mask))
+
+
 @tf.keras.utils.register_keras_serializable()
 def dice_coef(y_true, y_pred, smooth=1.0):
     """
@@ -34,14 +41,7 @@ def dice_coef(y_true, y_pred, smooth=1.0):
 
     dice = (2 * intersection + smooth) / (denominator + smooth)
 
-    # Only include foreground classes present in ground truth
-    present = tf.reduce_sum(y_true, axis=[0, 1, 2]) > 0
-    mask = tf.cast(present[1:], tf.float32)
-
-    return tf.math.divide_no_nan(
-        tf.reduce_sum(dice[1:] * mask),
-        tf.reduce_sum(mask)
-    )
+    return mean_present_foreground(y_true, dice)
 
 @tf.keras.utils.register_keras_serializable()
 def dice_loss(y_true, y_pred):
@@ -52,16 +52,8 @@ def dice_loss(y_true, y_pred):
 
     Foreground-containing batches receive Dice loss; background-only batches receive zero Dice loss.
     """
-    y_true_one_hot = one_hot_labels(y_true)
-
-    # No Dice loss contribution for entirely background-only batches
-    has_foreground = tf.reduce_any(y_true_one_hot[..., 1:] > 0)
-
-    return tf.where(
-        has_foreground,
-        1.0 - dice_coef(y_true, y_pred),
-        0.0
-    )
+    has_foreground = tf.reduce_any(y_true > 0)
+    return tf.where(has_foreground, 1.0 - dice_coef(y_true, y_pred), 0.0)
 
 @tf.keras.utils.register_keras_serializable()
 def iou_coef(y_true, y_pred, smooth=1.0):
@@ -77,13 +69,7 @@ def iou_coef(y_true, y_pred, smooth=1.0):
 
     iou = (intersection + smooth) / (union + smooth)
 
-    present = tf.reduce_sum(y_true, axis=[0, 1, 2]) > 0
-    mask = tf.cast(present[1:], tf.float32)
-
-    return tf.math.divide_no_nan(
-        tf.reduce_sum(iou[1:] * mask),
-        tf.reduce_sum(mask)
-    )
+    return mean_present_foreground(y_true, iou)
 
 @tf.keras.utils.register_keras_serializable()
 def combined_loss(y_true, y_pred):
@@ -102,67 +88,23 @@ def combined_loss(y_true, y_pred):
 
     return tf.reduce_mean(cross_entropy) + dice_loss(y_true, y_pred)
 
-def create_splits(data_dir, splits_path, num_cases = None):
-    """
-        Creates a splits.json file (specified by splits_path) by iterating
-        over all the images in data_dir/images, shuffling them and assigning
-        each to be in a training, validation, and test group (80/10/10 split).
-        Optional num_cases arg specifies how many cases to add to the splits.json
-        If not provided, all cases will be added
-    """
-    # look in subfolder images
-    data = data_dir / "images"
+def create_splits(patient_ids, splits_path):
+    shuffled_ids = sorted(patient_ids)
+    np.random.default_rng(42).shuffle(shuffled_ids)
 
-    # make sure data directory exists
-    if not data.is_dir():
-        raise FileNotFoundError(f"{data} does not exist")
-
-    # Sort the list first so that the same downloaded patient set and seed 42 produce the same split across different machines
-    # This does not guarantee cross-dataset-size consistency but we agreed that was fine since we are training on all the data
-    images = sorted(
-        f.name.removesuffix(".nii.gz")
-        for f in data.glob("case_*.nii.gz")
-        if f.is_file()
-    )
-
-    # Add a minimum check for the current 80/10/10 split logic
-    if num_cases is None:
-        num_cases = len(images)
-
-    if num_cases < 6:
-        raise ValueError(
-            "At least 6 cases are required for nonempty train, val, and test splits."
-        )
-
-    if len(images) < num_cases:
-        raise ValueError(f"Need at least {num_cases} in data directory")
-
-    rng = np.random.default_rng(42)
-    rng.shuffle(images)
-
-    i = int(num_cases * 0.8)
-    j = i + int((num_cases - i) * 0.5)
-
-    # 80% training, 10% validation, 10% testing
-    train_ids = images[:i]
-    val_ids = images[i:j]
-    test_ids = images[j:num_cases]
-
-    # Sort IDs for readability
+    n_patients = len(shuffled_ids)
+    train_end = int(n_patients * 0.8)
+    val_end = train_end + (n_patients - train_end) // 2
     splits = {
-        "train": sorted(train_ids),
-        "val": sorted(val_ids),
-        "test": sorted(test_ids)
+        "train": sorted(shuffled_ids[:train_end]),
+        "val": sorted(shuffled_ids[train_end:val_end]),
+        "test": sorted(shuffled_ids[val_end:]),
     }
 
-    # Verify the split
-    assert len(set(train_ids + val_ids + test_ids)) == num_cases
-
-    # Save to JSON
     with open(splits_path, "w") as f:
         json.dump(splits, f, indent=4)
 
     print(f"Saved splits to {splits_path}")
-    print(f"Training patients: {len(train_ids)}")
-    print(f"Validation patients: {len(val_ids)}")
-    print(f"Testing patients: {len(test_ids)}")
+    print(f"Training patients: {len(splits['train'])}")
+    print(f"Validation patients: {len(splits['val'])}")
+    print(f"Testing patients: {len(splits['test'])}")

@@ -8,16 +8,32 @@ Written with help from AI.
 """
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import numpy as np
 import nibabel as nib
 import tensorflow as tf
 
 SIZE = (256, 256)
 
-def prepare_files(data_dir, cache_dir="data/nii_cache"):
+def cache_volume(source, target, dtype):
+    if target.is_file():
+        cached = nib.load(target)
+        if cached.get_data_dtype() == dtype:
+            return cached
+
+    volume = nib.load(source)
+    data = np.asarray(volume.dataobj, dtype=dtype)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as directory:
+        temporary = Path(directory) / target.name
+        nib.save(nib.Nifti1Image(data, volume.affine, volume.header, dtype=dtype), temporary)
+        temporary.replace(target)
+    return nib.load(target)
+
+
+def prepare_files(data_dir, cache_dir, *, patient_ids):
     """
-    Convert compressed NIfTI files to uncompressed files
-    that can be memory-mapped during training.
+    Cache uncompressed NIfTI pairs in the requested patient order.
 
     This function was written with AI tools
     """
@@ -25,36 +41,19 @@ def prepare_files(data_dir, cache_dir="data/nii_cache"):
     cache_dir = Path(cache_dir)
 
     pairs = []
-    images = sorted((data_dir / "images").glob("*.nii.gz"))
-
-    if not images:
-        raise FileNotFoundError(f"No .nii.gz images in {data_dir / 'images'}")
-
-    for image in images:
+    for case_id in patient_ids:
+        image = data_dir / "images" / f"{case_id}.nii.gz"
         mask = data_dir / "segmentations" / image.name
 
-        if not mask.exists():
+        if not image.is_file():
+            raise FileNotFoundError(f"Missing image for {image.name}")
+        if not mask.is_file():
             raise FileNotFoundError(f"Missing mask for {image.name}")
 
-        image_out = (cache_dir / "images" / image.name.removesuffix(".gz"))
-        mask_out = (cache_dir / "segmentations" / image.name.removesuffix(".gz"))
-
-        for source, target, dtype in (
-            (image, image_out, np.float32),
-            (mask, mask_out, np.uint8),
-        ):
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-
-                nii = nib.load(str(source))
-                data = np.asarray(nii.dataobj, dtype=dtype)
-
-                nib.save(nib.Nifti1Image(data, nii.affine, nii.header.copy()), str(target))
-
-                del data
-
-        a = nib.load(str(image_out))
-        b = nib.load(str(mask_out))
+        image_out = cache_dir / "images" / f"{case_id}.nii"
+        mask_out = cache_dir / "segmentations" / f"{case_id}.nii"
+        a = cache_volume(image, image_out, np.float32)
+        b = cache_volume(mask, mask_out, np.uint8)
 
         if a.shape != b.shape or len(a.shape) != 3:
             raise ValueError(f"Shape mismatch for {image.name}: "
@@ -67,49 +66,27 @@ def prepare_files(data_dir, cache_dir="data/nii_cache"):
 
     return pairs
 
-def preprocess_slice(vol, z, dimension=True, min_clip=-54, max_clip=242, normalize=True):
-    """
-    Preprocess three adjacent axial CT slices into one 2D or 2.5D input (dimension).
-
-    Input: 3D CT volume (Z, H, W) and center-slice index z.
-    Output: (256, 256, 3) for 2.5D or (256, 256, 1) for 2D.
+def preprocess_slice(ct_slice, min_clip=-54, max_clip=242, normalize=True):
+    """Prepare one axial CT slice as (256, 256, 1).
 
     Default CT intensities range from -54 to 242 HU, in accordance with Myronenko et al.
-
-    Refactored into a standalone function so training and evaluation can use the same process.
     """
-
-    depth = vol.shape[0]
-
-    if dimension:
-        neighbors = [vol[min(max(z + delta, 0), depth - 1)]
-                    for delta in (-1, 0, 1)]
-
-        x = np.stack(neighbors, axis=-1).astype(np.float32)
-    else:
-        x = vol[z].astype(np.float32)[..., None]
-
-
-    # Clip CT intensities and normalize to [0, 1].
-    x = np.clip(x, min_clip, max_clip)
+    x = np.clip(ct_slice.astype(np.float32), min_clip, max_clip)
     if normalize:
         x = (x - min_clip) / (max_clip - min_clip)
-
-    x = tf.image.resize(x, SIZE, method="bilinear").numpy().astype(np.float32)
-
-    return x
+    return tf.image.resize(x[..., None], SIZE, method="bilinear").numpy()
 
 
-def prepare_inputs(pairs, min_clip=-54, max_clip=242, normalize=True):
+def prepare_inputs(pairs, min_clip=-54, max_clip=242, normalize=True, *, image_dtype=np.float32):
     """Prepare each slice once before model.fit, not during"""
     cases = []
     for image_path, mask_path, depth in pairs:
         vol = np.asanyarray(nib.load(str(image_path), mmap=True).dataobj)
         seg = np.asanyarray(nib.load(str(mask_path), mmap=True).dataobj)
-        images = np.empty((depth, *SIZE), dtype=np.float32)
+        images = np.empty((depth, *SIZE), dtype=image_dtype)
         masks = np.empty((depth, *SIZE), dtype=np.uint8)
         for z in range(depth):
-            images[z] = preprocess_slice(vol, z, False, min_clip, max_clip, normalize)[..., 0]
+            images[z] = preprocess_slice(vol[z], min_clip, max_clip, normalize)[..., 0]
             masks[z] = tf.image.resize(seg[z][..., None], SIZE, method="nearest").numpy()[..., 0]
         cases.append((images, masks))
     return cases
@@ -117,7 +94,8 @@ def prepare_inputs(pairs, min_clip=-54, max_clip=242, normalize=True):
 
 def make_dataset(pairs, dimension=True, training=False, batch_size=1,
                  min_clip=-54, max_clip=242, normalize=True,
-                 neg_per_pos=0.25, tumor_repeat=2, seed=42):
+                 neg_per_pos=0.25, tumor_repeat=2, seed=42, *,
+                 get_epoch=None, image_dtype=np.float32):
     """
     Generate 2D or 2.5D image stacks and multiclass center-slice masks.
 
@@ -142,6 +120,8 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
         raise ValueError("No slices found")
 
     if training:
+        if get_epoch is None:
+            raise ValueError("Training requires a get_epoch callback for reproducible sampling")
         # Identify slices containing foreground and tumor
         has_fg = []
         has_tumor = []
@@ -166,37 +146,27 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
         n_neg = min(int(neg_per_pos * len(pos_idx)), len(neg_idx))
 
         # Each tumor-containing slice appears tumor_repeat times total
-        n_extra_tumor = max(tumor_repeat - 1, 0) * len(tumor_idx)
-
-        n_samples = len(pos_idx) + n_neg + n_extra_tumor
+        extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
+        n_samples = len(pos_idx) + len(extra_tumor) + n_neg
 
         print(f"Foreground slices: {len(pos_idx)}")
         print(f"Tumor slices: {len(tumor_idx)}")
-        print(f"Extra tumor samples: {n_extra_tumor}")
+        print(f"Extra tumor samples: {len(extra_tumor)}")
 
     else:
         n_samples = len(indices)
 
-    prepared = prepare_inputs(pairs, min_clip, max_clip, normalize)
-
-    # Preserve random state across epochs
-    rng = np.random.default_rng(seed)
+    prepared = prepare_inputs(pairs, min_clip, max_clip, normalize, image_dtype=image_dtype)
 
     def samples():
         if training:
+            epoch_rng = np.random.default_rng([seed, get_epoch()])
+
             # Select background-only slices
-            chosen_neg = rng.choice(neg_idx, size=n_neg, replace=False)
+            chosen_neg = epoch_rng.choice(neg_idx, size=n_neg, replace=False)
 
-            # Include foreground, extra tumor, and selected background slices
-            extra_tumor = np.tile(tumor_idx, max(tumor_repeat - 1, 0))
-
-            order = np.concatenate([
-                pos_idx,
-                extra_tumor,
-                chosen_neg
-            ])
-
-            rng.shuffle(order)
+            order = np.concatenate([pos_idx, extra_tumor, chosen_neg])
+            epoch_rng.shuffle(order)
 
         else:
             # Validation uses every slice once
@@ -212,7 +182,7 @@ def make_dataset(pairs, dimension=True, training=False, batch_size=1,
                 x = vol[z][..., None]
             y = seg[z].astype(np.int32)[..., None]
 
-            yield x, y
+            yield x.astype(np.float32, copy=False), y
 
     channels = 3 if dimension else 1
 
