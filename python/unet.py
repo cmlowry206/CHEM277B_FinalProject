@@ -1,12 +1,24 @@
-"""
-    Standard Unet architecture
+"""Standard U-Net architecture.
+
+Implements a 2D encoder-decoder CNN with skip connections.
+
+The encoder reduces spatial resolution and increases feature depth from 16 to 256 filters.
+The decoder restores spatial resolution using transposed convolutions and skip connections.
+
+The network supports:
+- 2D input: one axial CT slice (256, 256, 1).
+- 2.5D input: three adjacent axial slices (256, 256, 3).
+
+Both configurations predict the segmentation of the center slice.
+The final softmax layer produces four class probabilities per pixel: background, kidney, tumor, and cyst.
+
+Adapted from Markus' "Unet architecture.ipynb" notebook.
+The filter progression was reduced from 64-1024 to 16-256 to reduce computational cost.
 """
 
 from tensorflow.keras.layers import Input, Activation, BatchNormalization, Conv2D, Conv2DTranspose, MaxPooling2D, concatenate
 from tensorflow.keras.models import Model
 
-# From Markus' Unet architecture.ipynb.
-# The filters go from 16->256 instead of 64->1024 to improve run time.
 def unet(input_size = (256, 256, 3)):
     inputs = Input(input_size)
 
@@ -77,7 +89,7 @@ def unet(input_size = (256, 256, 3)):
     bn9   = BatchNormalization(axis = 3)(conv9)
     bn9   = Activation("relu")(bn9)
 
-    # Final U-Net output layer is four channel softmax (class probabilities for each pixel)
+    # Softmax converts the four scores at each pixel into probabilities that sum to 1.
     conv10 = Conv2D(filters = 4, kernel_size = (1, 1), activation = "softmax", dtype = "float32")(bn9)
 
     return Model(inputs = [inputs], outputs = [conv10])
