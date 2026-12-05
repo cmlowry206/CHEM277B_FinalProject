@@ -103,7 +103,7 @@ Evaluation defaults to `--split val` and uses the validation patients recorded i
 
 The script reconstructs the complete 3D segmentation for each patient and computes hard, patient-level 3D Dice for kidney, tumor, and cyst. It also reports mean foreground Dice across applicable classes and Dice for three overlapping KiTS23 regions. Kidney and masses combines labels 1-3, kidney mass combines labels 2 and 3, and tumor uses label 2. These metrics differ from the training-time, batch-level soft Dice and IoU.
 
-Our held-out test set comes from the public KiTS23 training cohort. We record `NaN` when a region is absent from both prediction and ground truth. The [official challenge evaluates](https://github.com/neheller/kits23) a separate test cohort, also reports Surface Dice, and assigns a Dice of 1 when both masks are empty.
+Our held-out test set comes from the public KiTS23 training cohort. We record `NaN` when a region is absent from both prediction and ground truth. The [official challenge](https://github.com/neheller/kits23) evaluates a separate test cohort, also reports Surface Dice, and assigns a Dice of 1 when both masks are empty.
 
 The experiment directory holds the checkpoints, configuration, and results. The test CSV and figures appear only after running test evaluation.
 
@@ -136,6 +136,20 @@ python python/evaluate.py --data ~/my_data --dir ~/my_unet_results
 # Evaluate the held-out test patients for that experiment
 python python/evaluate.py --data ~/my_data --dir ~/my_unet_results --split test
 ```
+
+### Full-dataset experiment results
+
+We trained four configurations for 20 epochs each using batch size 8 and mixed float16 precision: 2D U-Net, 2.5D U-Net, 2D Fractal U-Net, and 2.5D Fractal U-Net. For each configuration, we evaluated the checkpoint with the lowest validation loss on 49 validation patients and 49 held-out test patients.
+
+View the experiment results on [Google Drive](https://drive.google.com/drive/u/1/folders/1fE2CxpVBzh69BLaTMyDeOMFfxbjoqJnL).
+
+Each experiment folder contains:
+- `history.csv` with per-epoch training and validation metrics
+- `splits.json` and `run_config.json` with patient assignments and run settings
+- `metrics.csv` and `figures/` with validation Dice scores and overlays
+- `test_metrics.csv` and `test_figures/` with held-out test Dice scores and overlays
+- `best_model.keras` with the lowest-validation-loss checkpoint used for evaluation
+- `latest_model.keras` with the final checkpoint, including optimizer state, for resuming training
 
 ## 6. Dataset information, license, and references
 
