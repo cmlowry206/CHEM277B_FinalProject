@@ -9,6 +9,5 @@ dependencies:
   - matplotlib
   - jupyterlab
   - tensorflow
-  - scikit-learn
   - pip:
       - huggingface_hub
