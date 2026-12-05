@@ -7,7 +7,6 @@ The Hugging Face dataset revision is pinned for reproducibility.
 Downloads are saved to the project's data/ directory by default, but an alternative destination can be specified using --dir.
 
 This script was written with assistance from AI tools.
-Please see comments which aim to demonstrate our understanding.
 """
 
 import argparse

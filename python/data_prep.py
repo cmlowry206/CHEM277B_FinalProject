@@ -9,7 +9,6 @@ CT images are clipped to [-54, 242] HU and optionally normalized.
 Images use bilinear resizing, while segmentation masks use nearest-neighbor resizing to preserve the four discrete labels (0-3).
 
 This script was written with assistance from AI tools.
-Please see comments which aim to demonstrate our understanding.
 """
 
 from pathlib import Path

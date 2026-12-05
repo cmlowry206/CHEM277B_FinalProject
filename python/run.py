@@ -19,7 +19,6 @@ The --epochs argument specifies how many additional epochs to train.
 A resumed run starts from the latest completed checkpoint.
 
 This script was written with assistance from AI tools.
-Please see comments which aim to demonstrate our understanding.
 """
 
 # Suppress TensorFlow informational messages and warnings.

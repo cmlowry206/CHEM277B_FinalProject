@@ -15,7 +15,6 @@ For each patient, the script saves:
 Validation and test results are stored separately to avoid overwriting one another.
 
 This script was written with assistance from AI tools.
-Please see comments which aim to demonstrate our understanding.
 """
 
 # Suppress TensorFlow informational messages and warnings.

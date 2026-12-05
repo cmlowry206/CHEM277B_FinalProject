@@ -10,7 +10,6 @@ Also provides deterministic patient-level train/validation/test splits.
 The multiclass functions replace the original binary segmentation functions from Markus' U-Net architecture notebook.
 
 This script was written with assistance from AI tools.
-Please see comments which aim to demonstrate our understanding.
 """
 
 import tensorflow as tf
