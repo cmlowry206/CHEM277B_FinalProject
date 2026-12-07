@@ -1,88 +1,92 @@
-"""Download KiTS23 CT images and masks from the pinned Hugging Face dataset.
+"""Download KiTS23 CT volumes and segmentation masks from Hugging Face.
 
-Choose the first N available cases (or all).
+Uses the patient IDs recorded in reference/all_splits.json to determine which cases to download.
+Each patient has one CT image and one segmentation mask, both stored as compressed NIfTI files (.nii.gz).
 
-Examples (from the repository root):
-    python scripts/download_kits_subset.py --num-cases 10
-    python scripts/download_kits_subset.py --num-cases all --dir my_data
+The Hugging Face dataset revision is pinned for reproducibility.
+Downloads are saved to the project's data/ directory by default, but an alternative destination can be specified using --dir.
 
-Written with assistance from AI tools.
+This script was written with assistance from AI tools.
 """
 
 import argparse
+import json
 from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
 
+# Hugging Face dataset and the exact revision to download.
+# Pinning the revision prevents upstream dataset changes from changing the local files between users.
 REPO_ID = "neheller/KiTS-Challenge-Imaging"
 REPO_REVISION = "65f1f295873a326230153c7e1de0c7dba10f0b29"
 
+# Locate the project root.
+# Set the default location for downloaded images and segmentation masks.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 
-DEFAULT_NUM_CASES = 10
-ALL_CASES = 589  # Upper bound of patient IDs, not the number of available patients
-
-# Validate input (prevent accidental large downloads by selecting 0 or negative number of cases)
-def parse_num_cases(value):
-    if value.lower() == "all":
-        return "all"
-
-    try:
-        count = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            "Must be a positive integer or 'all'"
-        ) from exc
-
-    if count < 1:
-        raise argparse.ArgumentTypeError(
-            "--num-cases must be positive"
-        )
-
-    return count
-
 def main():
+    """
+    Download the CT images and masks for all patients in the split file.
+
+    Reads the train, validation, and test patient IDs from reference/all_splits.json.
+    Checks that their corresponding files exist in the pinned Hugging Face dataset.
+    Downloads them into the selected local directory.
+
+    Command-line arguments
+    ----------------------
+    --dir : Path, optional
+        Destination directory for downloaded files.
+        Defaults to the project's data/ directory.
+
+    Returns
+    -------
+    None
+        Downloaded files are written to disk.
+    """
+
+    # Parse command-line arguments, including an optional custom download directory.
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--num-cases",
-        type=parse_num_cases,
-        default=DEFAULT_NUM_CASES,
-        help=f"number of cases to download, starting at case_00000 (default {DEFAULT_NUM_CASES})",
-    )
     parser.add_argument(
         "--dir",
         type=Path,
         default=DATA_DIR,
-        help=f"full path to directory for downloads (default {DATA_DIR})",
+        help=f"directory for downloads (default {DATA_DIR})",
     )
     args = parser.parse_args()
 
-    # Check every file exists in the repo before downloading anything
-    # This counts files, not complete patients
-    # However the pinned dataset is expected to contain complete pairs, so this shouldn't affect ordinary downloads
+    # Load the patient IDs from the master split file.
+    with (PROJECT_ROOT / "reference" / "all_splits.json").open() as file:
+        splits = json.load(file)
+
+    # Combine all the patients from the split file into one sorted list.
+    case_ids = sorted(
+        case_id for split in ("train", "val", "test") for case_id in splits[split]
+    )
+
+    # Construct the CT image and segmentation mask paths.
+    # Each patient requires one CT image volume and a corresponding segmentation mask.
+    files = [
+        f"{folder}/{case_id}.nii.gz"
+        for case_id in case_ids
+        for folder in ("images", "segmentations")
+    ]
+
+    # Retrieve the filenames from the pinned revision.
     available = set(
         HfApi().list_repo_files(REPO_ID, repo_type="dataset", revision=REPO_REVISION)
     )
-    files = []
-    for case_id in range(ALL_CASES):
-        name = f"case_{case_id:05d}.nii.gz"
-        for path in (f"images/{name}", f"segmentations/{name}"):
-            if path not in available:
-                print(f"WARNING: Not found in Hugging Face repo: {path}")
-            else:
-                files.append(path)
 
-        if args.num_cases != "all" and len(files) == args.num_cases * 2:
-            break
+    # Check if the files requested for download are available in the remote dataset.
+    # Stop before downloading if any files are unavailable.
+    missing = sorted(set(files) - available)
+    if missing:
+        parser.error("Missing files in pinned dataset: " + ", ".join(missing))
 
-    # Verify that the requested number of cases was found
-    if args.num_cases != "all" and len(files) != args.num_cases * 2:
-        parser.error(
-            f"Requested {args.num_cases} cases, but only "
-            f"{len(files) // 2} were found."
-        )
+    # Create the local download directory, including mising parent directories.
+    args.dir.mkdir(parents=True, exist_ok=True)
 
-    Path(args.dir).mkdir(parents=True, exist_ok=True)
+    # Download each CT image and segmentation mask to the selected directory.
+    # The original images/ and segmentations/ subdirectories are preserved by hf_hub_download.
     for i, path in enumerate(files, start=1):
         print(f"[{i}/{len(files)}] {path}")
         hf_hub_download(
@@ -93,7 +97,9 @@ def main():
             local_dir=args.dir,
         )
 
-    print(f"\nDone. {len(files) // 2} cases downloaded to {args.dir}")
+    # Confirm the number of patient IDs downloaded.
+    print(f"\nDone. {len(case_ids)} cases available in {args.dir}")
 
+# When this file is run as a script, execute main().
 if __name__ == "__main__":
     main()
