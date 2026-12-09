@@ -36,7 +36,7 @@ def compare_overlays(save_dir, dirs=[]):
 def compare_history(dir):
     """
     Plots training/validation loss over epoch
-    Pass in the directory containing the history.csv filed of a model run. The function will pull all .csv files and plot the training/validation loss over each epoch
+    Pass in the directory containing the history.csv filed of a model run. The function will pull all .csv files from the specified directory and plot the training/validation loss over each epoch
 
 
     """
@@ -57,25 +57,33 @@ def compare_history(dir):
         csv_df = pd.read_csv(f)
 
         epochs = csv_df["epoch"]
-        training_loss = csv_df["loss"]
-        val_loss = csv_df["val_loss"]
+        # training_loss = csv_df["loss"]
+        # val_loss = csv_df["val_loss"]
+
+        # training_IOU = csv_df["iou_coef"]
+        # val_IOU = csv_df["val_iou_coef"]
+
+        training_dice = csv_df['dice_coef']
+        val_dice = csv_df['val_dice_coef']
 
         ax = axs.flat[i]
-        ax.plot(epochs, val_loss, label="Validation Loss", color="g", linestyle="--")
-        ax.plot(epochs, training_loss, color= "b", label="Training Loss")
+        ax.plot(epochs, val_dice, label="Validation Score", color="g", linestyle="--")
+        ax.plot(epochs, training_dice, color= "b", label="Training Score")
         ax.set_title(f.stem)
 
     
     for ax in axs.flat:
-        ax.set(xlabel='Epoch', ylabel='Loss')
+        ax.set(xlabel='Epoch', ylabel='Score')
 
-    fig.legend(["Training Loss", "Validation Loss"], loc="lower center", ncol=2)
+    fig.legend(["Validation Score", "Training Score"], loc="lower center", ncol=2)
+
     #Hide x labels and tick labels for top plots and y ticks for right plots.
-    # for ax in axs.flat:
-    #     ax.label_outer()
+    for ax in axs.flat:
+        ax.label_outer()
 
     #Determine where the file will be saved
     output_file = directory / f"{directory.name}_plots.png"
+  
     plt.savefig(output_file, dpi=300)
 
 if __name__ == "__main__":
@@ -86,4 +94,4 @@ if __name__ == "__main__":
     dirs = ["2-5D_fractal_results", "2D_fractal_results", "2-5D_unet_results", "2D_unet_results"]
     compare_overlays("overlay_sidebyside", dirs)
     '''
-    compare_history("/home/noorh/chem277b/CHEM277B_FinalProject/results/model_histories_10epoch")
+    # compare_history("/home/noorh/chem277b/CHEM277B_FinalProject/results/model_histories_10epoch")
