@@ -208,6 +208,18 @@ def prepare_inputs(pairs, min_clip=-54, max_clip=242, normalize=True, *, image_d
 
     return cases
 
+def augment_sample(x, y, rng):
+
+    # rotate randomly between -10 and 10 degrees
+    direction = rng.choice([-1, 1])
+    x = np.rot90(x, k=direction, axes=(0, 1))
+    y = np.rot90(y, k=direction, axes=(0, 1))
+
+    # adjust brightness randomly (between -0.05 and 0.01)
+    x = np.clip(x + rng.uniform(-0.05, 0.05), 0, 1)
+
+    return x, y
+
 def make_dataset(
     pairs, dimension=True, training=False, batch_size=1,
     min_clip=-54, max_clip=242, normalize=True,
@@ -337,15 +349,17 @@ def make_dataset(
             chosen_neg = epoch_rng.choice(neg_idx, size=n_neg, replace=False)
 
             # Combine all positives, extra tumor occurrences, and sampled negatives, then shuffle them.
-            order = np.concatenate([pos_idx, extra_tumor, chosen_neg])
+            order = ([(k, False) for k in pos_idx] +
+                     [(k, True) for k in extra_tumor] +
+                     [(k, False) for k in chosen_neg])
             epoch_rng.shuffle(order)
 
         else:
 
             # Process every slice in its original order.
-            order = np.arange(len(indices))
+            order = [(k, False) for k in range(len(indices))]
 
-        for k in order:
+        for (k, augment) in order:
 
             # Locate this sample within its patient volume.
             i, z = indices[k]
@@ -364,6 +378,9 @@ def make_dataset(
             # Always predict the segmentation of the center slice.
             # Cast labels to int32 for the segmentation loss.
             y = seg[z].astype(np.int32)[..., None]
+
+            if augment:
+                x, y = augment_sample(x, y, epoch_rng)
 
             yield x.astype(np.float32, copy=False), y
 
