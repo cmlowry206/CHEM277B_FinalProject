@@ -13,29 +13,29 @@ SAVE_DIR = PROJECT_ROOT / "plot_results"
 COLORS = plt.get_cmap("tab10").colors
 
 def plot_overlays(save_dir, dirs):
-    '''
-        Create side by side overlays of each model's predictions
-        New overlays will be saved in save_dir/overlays directory
-    '''
+    """
+    Create side-by-side overlays of each model's predictions.
+    New overlays will be saved in save_dir/overlays directory.
+    """
     if not dirs:
         return
 
-    # save images into overlays subdirectory
+    # Save images into overlays subdirectory.
     overlay_dir = Path(save_dir) / "overlays"
     overlay_dir.mkdir(parents=True, exist_ok=True)
 
-    # turn raw directory name into labels
+    # Turn raw directory name into labels.
     labels = dirs
 
-    # and then turn dirs into full paths to open them
+    # Turn dirs into full paths to open them.
     dirs = [Path(d) for d in dirs]
 
-    # build list of cases
+    # Build list of cases.
     cases = sorted((dirs[0] / "test_figures").glob("case*_overlay.png"))
 
     for case in cases:
 
-        # create figure with save for dir number of images (plus original and ground truth)
+        # Create figure with save for dir number of images (plus original and ground truth).
         fig, axs = plt.subplots(1, len(dirs) + 2,
                                 figsize=(3 * (len(dirs) + 2), 3.5))
 
@@ -50,12 +50,12 @@ def plot_overlays(save_dir, dirs):
 
                 width, height = img.size
 
-                # Divide the image into three
+                # Divide the image into three.
                 original = img.crop((0, 0, width // 3, height))
                 ground_truth = img.crop((width // 3, 0, 2 * width // 3, height))
                 prediction = img.crop((2 * width // 3, 0, width, height))
 
-                # Only plot the original and ground truth once
+                # Only plot the original and ground truth once.
                 if i == 0:
                     axs[0].imshow(original)
                     axs[0].set_title("Original")
@@ -63,35 +63,33 @@ def plot_overlays(save_dir, dirs):
                     axs[1].imshow(ground_truth)
                     axs[1].set_title("Ground Truth")
 
-                # Plot each model's prediction 2 over from current
-                # (first two are original and truth)
+                # Plot each model's prediction two over from current (first two are original and truth).
                 axs[i + 2].imshow(prediction)
                 axs[i + 2].set_title(labels[i])
 
-        # hdie all tick marks
+        # Hide all tick marks.
         for ax in axs:
             ax.axis("off")
 
-        # adjust borders
+        # Adjust borders.
         fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.01, wspace=0.04)
 
-        # save figure
+        # Save figure.
         fig.savefig(overlay_dir / case.name, dpi=300, bbox_inches="tight", pad_inches=0.05)
 
-        # close because there are a lot and we run out of memory if we don't close them
+        # Close because there are a lot and we run out of memory if we don't close them.
         plt.close(fig)
 
 def plot_epoch_metric(save_dir, dirs, metric='loss'):
     """
-    Plots training/validation loss over epoch
-    Pass in the directory containing the history.csv filed of a model run.
-    The function will pull all .csv files from the specified directory and plot the training/validation loss over each epoch
-
+    Plot training/validation loss over epoch.
+    Pass in the directory containing the history.csv file of a model run.
+    Read each experiment's history.csv and plot the selected metric.
     """
     if not dirs:
         return
 
-    # create subplots to plot all models in one plot
+    # Create subplots to plot all models in one plot.
     ncols = 2
     nrows = (len(dirs) + ncols - 1) // ncols
 
@@ -108,22 +106,25 @@ def plot_epoch_metric(save_dir, dirs, metric='loss'):
 
         ax = axs.flat[i]
 
+        # Add a marker for the 1 epoch demo.
+        marker = "o" if len(epochs) == 1 else None
+
         ax.plot(epochs, val, label="Validation",
-                color="g", linestyle="--")
+                color="g", linestyle="--", marker=marker)
 
         ax.plot(epochs, train, label="Training",
-                color="b")
+                color="b", marker=marker)
 
         ax.set_title(directory.name)
         ax.set_xlabel("Epoch")
         ax.set_ylabel(metric)
         ax.grid(alpha=0.2)
 
-    # hide unused subplots
+    # Hide unused subplots.
     for ax in axs.flat[len(dirs):]:
         ax.set_visible(False)
 
-    # Create a single legend without duplicate entries
+    # Create a single legend without duplicate entries.
     handles, labels = axs.flat[0].get_legend_handles_labels()
 
     fig.legend(handles, labels, loc="lower center", ncol=2)
@@ -136,9 +137,9 @@ def plot_epoch_metric(save_dir, dirs, metric='loss'):
     plt.close(fig)
 
 def plot_test_dice(save_dir, dirs):
-    '''
-        Creates histogram of all test case dice scores (kidney, tumor, and cysts)
-    '''
+    """
+    Create a histogram of all test case Dice scores (kidney, tumor, and cyst).
+    """
 
     fig, axs = plt.subplots(3, 1, figsize=(10, 7))
 
@@ -151,7 +152,8 @@ def plot_test_dice(save_dir, dirs):
         color = COLORS[i % len(COLORS)]
 
         for ax, metric in zip(axs, ["kidney", "tumor", "cyst"]):
-            # don't plot nans
+
+            # Don't plot NaNs.
             scores = data[metric].dropna()
             mean = scores.mean()
 
@@ -171,9 +173,9 @@ def plot_test_dice(save_dir, dirs):
     plt.close(fig)
 
 def plot_mean_dice(save_dir, dirs):
-    '''
-        Plot dice score summary of means for each category (kidney, tumor, cyst)
-    '''
+    """
+    Plot Dice score summary of means for each category (kidney, tumor, and cyst).
+    """
 
     labels = dirs
 
@@ -206,10 +208,11 @@ def plot_mean_dice(save_dir, dirs):
     plt.close(fig)
 
 def plot_times(save_dir, times):
-    '''
-        Plot epoch run times
-        These were in a manually created csv with columns 'model', 'epoch1', 'epoch2', etc
-    '''
+    """
+    Plot epoch run times.
+    These were in a manually created csv with columns 'model', 'epoch1', 'epoch2', etc.
+    """
+
     data = pd.read_csv(times)
 
     data["average"] = data.drop(columns="model").mean(axis=1)
@@ -217,7 +220,7 @@ def plot_times(save_dir, times):
     plt.bar(data["model"], data["average"])
     plt.title("Average Epoch Runtime By Model")
     plt.xlabel("Model")
-    plt.xlabel("Average Seconds per Epoch")
+    plt.ylabel("Average Seconds per Epoch")
     plt.savefig(f"{save_dir}/model_times.png", dpi=300, bbox_inches="tight")
 
 if __name__ == "__main__":
@@ -241,18 +244,18 @@ if __name__ == "__main__":
         help=f"directory to save plots to (default {SAVE_DIR})",
     )
 
-    # anything after the other args is a list of directories to parse, require at least one
+    # Anything after the other args is a list of directories to parse (require at least one).
     parser.add_argument("dirs", nargs="+")
 
     args = parser.parse_args()
     args.save_to = args.save_to.expanduser().resolve()
 
-    # create save directory if it doesn't exist
+    # Create save directory if it doesn't exist.
     args.save_to.mkdir(parents=True, exist_ok=True)
 
-    # save all plotting routines as function calls
-    # partial allows us to pass in args partially defined
-    # all functions should have save_to and dirs as args in that order
+    # Save all plotting routines as function calls.
+    # Partial allows us to pass in args partially defined.
+    # All functions should have save_to and dirs as args in that order.
     plot_functions = {
         'means': plot_mean_dice,
         'hist': plot_test_dice,
@@ -262,13 +265,10 @@ if __name__ == "__main__":
         'overlay': plot_overlays,
     }
 
-    # if plots is all (default), iterate through and call them all
-    # otherwise just call the specific one
+    # If plots is all (default), iterate through and call them all.
+    # Otherwise just call the specific one.
     if args.plot == 'all':
         for func in plot_functions.values():
             func(args.save_to, args.dirs)
     else:
         plot_functions[args.plot](args.save_to, args.dirs)
-
-    #this plotting routine is run manually because the csv is not automatically created
-    #plot_times(args.save_to, path_to_times.csv):
