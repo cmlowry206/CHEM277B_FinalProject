@@ -52,11 +52,38 @@ def main():
         default=DATA_DIR,
         help=f"directory for downloads (default {DATA_DIR})",
     )
+
+    # Number of cases to download, default -1 (all)
+    parser.add_argument(
+        "--num-cases",
+        type=int,
+        default=-1,
+        help="Optional number of cases to download, default all cases."\
+             "Note that rounding might offset split (80/10/10)",
+    )
     args = parser.parse_args()
 
     # Load the patient IDs from the master split file.
     with (PROJECT_ROOT / "reference" / "all_splits.json").open() as file:
         splits = json.load(file)
+
+    # User asked for a subset, reduce the number of cases while maintaining split proportions.
+    if args.num_cases != -1:
+        # count total number of cases
+        total = sum(len(cases) for cases in splits.values())
+
+        # number of cases can't be larger than total
+        n = min(args.num_cases, total)
+
+        # calculate new numbers in validation and test set, all remainder go to train
+        n_val = round(len(splits["val"]) / total * n)
+        n_test = round(len(splits["test"]) / total * n)
+        n_train = n - n_val - n_test
+
+        # grab first n from each set for new split
+        splits["train"] = splits["train"][:n_train]
+        splits["val"] = splits["val"][:n_val]
+        splits["test"] = splits["test"][:n_test]
 
     # Combine all the patients from the split file into one sorted list.
     case_ids = sorted(
