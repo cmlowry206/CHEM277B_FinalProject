@@ -65,6 +65,8 @@ Use `--dim` for 2.5D input: three neighboring axial CT slices predict the center
 
 The shared pipeline clips CT intensities to −54 to 242 HU and scales them to [0, 1]. The clipping bounds come from [Myronenko et al](https://arxiv.org/pdf/2310.04110). Masks use integer class labels. During training, the pipeline retains all foreground-containing slices, includes one extra copy of each tumor-containing slice per epoch, and samples background-only slices at a ratio of 0.25 per foreground slice. Validation uses every slice once, without sampling or shuffling.
 
+Training augments only the extra copy of each tumor-containing slice. It rotates the image and mask together by +90° or −90° and applies the same random brightness shift to every input channel. Each original training slice is kept as sampled. Validation and test use the standard clipping, normalization, and resizing pipeline.
+
 Both models use combined sparse categorical cross-entropy and foreground Dice loss, with soft foreground Dice and IoU monitored during training. Training uses Adamax (learning rate 0.001), a default batch size of 1, and seed 42. The standard U-Net has encoder filters 16, 32, 64, 128, and 256 and a four-channel softmax output. The Fractal U-Net uses additional multi-path convolutional blocks.
 
 ### Training
@@ -141,8 +143,6 @@ python python/evaluate.py --data ~/my_data --dir ~/my_unet_results --split test
 
 We trained four configurations for 20 epochs each using batch size 8 and mixed float16 precision: 2D U-Net, 2.5D U-Net, 2D Fractal U-Net, and 2.5D Fractal U-Net. For each configuration, we evaluated the checkpoint with the lowest validation loss on 49 validation patients and 49 held-out test patients.
 
-View the experiment results on [Google Drive](https://drive.google.com/drive/u/1/folders/1fE2CxpVBzh69BLaTMyDeOMFfxbjoqJnL).
-
 Each experiment folder contains:
 - `history.csv` with per-epoch training and validation metrics
 - `splits.json` and `run_config.json` with patient assignments and run settings
@@ -150,6 +150,30 @@ Each experiment folder contains:
 - `test_metrics.csv` and `test_figures/` with held-out test Dice scores and overlays
 - `best_model.keras` with the lowest-validation-loss checkpoint used for evaluation
 - `latest_model.keras` with the final checkpoint, including optimizer state, for resuming training
+
+All four configurations were trained with and without augmentation using the same patient splits and settings. View the experiment results on Google Drive:
+- [Results without augmentation](https://drive.google.com/drive/u/1/folders/1fE2CxpVBzh69BLaTMyDeOMFfxbjoqJnL)
+- [Results with augmentation](https://drive.google.com/drive/u/1/folders/1IeI3TOxY_5JAbLv54yDUb_1LSsIhoZLS)
+
+### Reading the plots
+
+Loss, Dice, and IoU curves show training and validation values by epoch. Dice and IoU here are soft, batch-level metrics from `history.csv`.
+
+Test Dice histograms and mean bars summarize hard 3D Dice across held-out patients for kidney, tumor, and cyst.
+
+Overlays compare the CT, ground truth, and model predictions on one representative slice per test patient.
+
+After downloading the experiment folders from Drive into `data/experiments/`, run this from the repo root:
+
+```bash
+python python/plot.py --plot all --save-to data/plots/baseline_20e \
+    data/experiments/2d_unet_20e \
+    data/experiments/2_5d_unet_20e \
+    data/experiments/2d_fractal_20e \
+    data/experiments/2_5d_fractal_20e
+```
+
+For the augmented results, use the four `_aug_20e` folders and save to `data/plots/augmented_20e`. `--plot all` needs the histories, test metrics, and test overlays. `--plot loss` only needs the histories.
 
 ## 6. Dataset information, license, and references
 
