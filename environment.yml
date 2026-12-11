@@ -9,5 +9,6 @@ dependencies:
   - matplotlib
   - jupyterlab
   - tensorflow
+  - pandas
   - pip:
       - huggingface_hub
