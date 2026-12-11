@@ -266,16 +266,11 @@ def main():
 
     if not args.dir.is_dir():
 
-        # Use the reference file to get the full list of patient IDs.
-        # Sorting the IDs and shuffling with seed 42 recreates the canonical split.
-        with (PROJECT_ROOT / "reference" / "all_splits.json").open() as f:
-            reference_splits = json.load(f)
-
-        patient_ids = [
-            case_id
-            for split in reference_splits.values()
-            for case_id in split
-        ]
+        # Get patient IDs from available CT images.
+        patient_ids = sorted(
+            p.name.removesuffix(".nii.gz")
+            for p in (args.data / "images").glob("*.nii.gz")
+        )
 
         # Require every referenced patient to have both files before creating a new experiment.
         require_patient_files(args.data, patient_ids)

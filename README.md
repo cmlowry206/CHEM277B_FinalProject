@@ -36,6 +36,10 @@ python scripts/download_kits_subset.py --dir ~/my_data
 
 Downloading the full dataset requires substantial storage and time, especially once the NIfTI cache is generated.
 
+The script has an optional --num-cases argument to download a subset of cases (based on the references split file so the train/validation/test cases remain the same).
+
+**A full sample run script is provided to show the entire flow with only 10 cases. See section at the very bottom.**
+
 ## 4. Downloaded dataset organization
 
 By default, downloads go into the gitignored `data/` directory. Training and evaluation create `nii_cache/` as needed for uncompressed volumes.
@@ -95,7 +99,7 @@ python python/run.py --data ~/my_data --dir ~/my_unet_results
 
 Each invocation's `--epochs` value means additional epochs. The default is 1 epoch. To resume the same experiment for five more epochs, rerun the command with the same arguments, but with `--epochs 5`. The script loads `latest_model.keras` with its saved optimizer state and appends to `history.csv`. `best_model.keras` is kept separately and updated only if validation loss improves. The script also checks the saved `run_config.json` to prevent accidentally changing settings on subsequent runs. Use a new `--dir` for each different experiment.
 
-### Evaluate the best checkpoint
+## 6. Evaluate the best checkpoint
 
 Evaluation loads `best_model.keras` from the experiment directory and reads `run_config.json` for the input dimensions and CT preprocessing settings. Pass the same `--dir` and `--data` paths used for training if you used custom paths. Inference uses a separate `--batch-size` with a default of 8.
 
@@ -137,6 +141,37 @@ python python/evaluate.py --data ~/my_data --dir ~/my_unet_results
 python python/evaluate.py --data ~/my_data --dir ~/my_unet_results --split test
 ```
 
+## 7. Plot Results
+
+A plotting script is provided in `python/plot.py`
+
+It takes in a directory to save the plots to as well as an optional option to only create a certain plot. The directory results to parse are a positional argument
+
+```bash
+usage: plot.py [-h] [--plot {means,hist,dice,iou,loss,overlay,all}] [--save-to SAVE_TO] dirs [dirs ...]
+
+Generate plots for model training and evaluation.
+
+positional arguments:
+  dirs
+
+options:
+  -h, --help            show this help message and exit
+  --plot {means,hist,dice,iou,loss,overlay,all}
+                        what type of plot to create. Options are {plots} (default all)
+  --save-to SAVE_TO     directory to save plots to (default /plot_results)
+```
+
+The following plots are created:
+- `dice_coef_plots.png` : training and validation dice coefficients over epochs
+- `dice_histograms.png` : histogram of kidney, tumor, and cyst dice scores for test cases after evaluation
+- `dice_means.png` : mean kidney, tumor, and cyst dice scores across all test cases after evalation
+- `iou_coef_plots.png` : training and validation iou coefficients over epochs
+- `loss_plots.png` : training and validation loss over epochs
+- `overlays/` : a directory containing side by side overlays of all test case images
+
+There is one extra plot routine but it is not used on automatically created data so it is commented out.
+
 ### Full-dataset experiment results
 
 We trained four configurations for 20 epochs each using batch size 8 and mixed float16 precision: 2D U-Net, 2.5D U-Net, 2D Fractal U-Net, and 2.5D Fractal U-Net. For each configuration, we evaluated the checkpoint with the lowest validation loss on 49 validation patients and 49 held-out test patients.
@@ -163,3 +198,7 @@ We use the original CT images and corresponding consolidated segmentation masks,
 The baseline architecture was adapted from Dr. Hohle's `Unet architecture.ipynb` notebook.
 
 This README and portions of the code were written with assistance from AI tools.
+
+## Sample run script on 10 cases
+
+The full dataset contains almost 500 cases and takes hours to run. For an example working run, we've provided a script `scripts/run_sample.sh` that runs a sample flow on only 10 cases. Run as is with no arguments but see script itself if you want to modify directory locations, epochs, etc.
