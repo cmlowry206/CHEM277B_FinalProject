@@ -4,7 +4,6 @@ import pandas as pd
 from pathlib import Path
 import pandas as pd
 import numpy as np
-from scipy.stats import norm
 from PIL import Image
 import argparse
 from functools import partial
