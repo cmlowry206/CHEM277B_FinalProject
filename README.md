@@ -2,6 +2,8 @@
 
 Kidney tumor segmentation project using the [KiTS23 dataset](https://kits-challenge.org/kits23/). We use a multiclass U-Net baseline and a fractal-inspired U-Net to segment kidneys, tumors, and cysts in abdominal CT scans. Both architectures support 2D and 2.5D inputs and use the same training and evaluation pipeline.
 
+**Please see section 6 for instructions on how to run a small demo.**
+
 ## 1. Clone the repository
 
 ```bash
@@ -157,11 +159,17 @@ All four configurations were trained with and without augmentation using the sam
 
 ### Reading the plots
 
-Loss, Dice, and IoU curves show training and validation values by epoch. Dice and IoU here are soft, batch-level metrics from `history.csv`.
+Pass one or more experiment directories to `python/plot.py`. Use `--save-to` to set the output directory (default `plot_results/` at the repository root) and `--plot` to choose a plot type (default `all`).
 
-Test Dice histograms and mean bars summarize hard 3D Dice across held-out patients for kidney, tumor, and cyst.
+The following plots are created:
+- `dice_coef_plots.png`: soft, batch-level training and validation Dice over epochs
+- `dice_histograms.png`: distributions of patient-level hard 3D test Dice for kidney, tumor, and cyst
+- `dice_means.png`: mean hard 3D test Dice for kidney, tumor, and cyst across patients with defined scores
+- `iou_coef_plots.png`: soft, batch-level training and validation IoU over epochs
+- `loss_plots.png`: training and validation loss over epochs
+- `overlays/`: CT, ground truth, and model predictions side by side on one representative slice per test patient
 
-Overlays compare the CT, ground truth, and model predictions on one representative slice per test patient.
+The separate `plot_times()` helper uses a manually prepared epoch timing CSV.
 
 After downloading the experiment folders from Drive into `data/experiments/`, run this from the repo root:
 
@@ -173,9 +181,27 @@ python python/plot.py --plot all --save-to data/plots/baseline_20e \
     data/experiments/2_5d_fractal_20e
 ```
 
-For the augmented results, use the four `_aug_20e` folders and save to `data/plots/augmented_20e`. `--plot all` needs the histories, test metrics, and test overlays. `--plot loss` only needs the histories.
+For the augmented results, use the four `_aug_20e` folders and save to `data/plots/augmented_20e`. `--plot all` needs `history.csv`, `test_metrics.csv`, and matching patient overlays in `test_figures/` for each experiment. The `loss`, `dice`, and `iou` plots only need `history.csv`.
 
-## 6. Dataset information, license, and references
+## 6. Run a small demo
+
+With the `kits` environment active, run this from the repository root:
+
+```bash
+bash scripts/run_sample.sh
+```
+
+The demo downloads ten short KiTS23 scans and their masks (about 165 MiB). It copies the same canonical assignments from `reference/demo_splits.json` into each experiment, with six training, two validation, and two test patients. It trains all four model configurations for one epoch using batch size 2 and `float32`, evaluates each best checkpoint on the two test patients, and generates the comparison plots.
+
+The downloads go under `data/demo/`, with experiment outputs in `experiments/` and comparison plots in `plots/`. To run another demo, choose a fresh directory:
+
+```bash
+DEMO_DIR=data/demo_second bash scripts/run_sample.sh
+```
+
+The one-epoch demo checks that the pipeline runs end to end. Its predictions may contain no visible foreground. See the linked 20-epoch results for trained-model overlays and scores.
+
+## 7. Dataset information, license, and references
 
 - [KiTS23 challenge](https://kits-challenge.org/kits23/)
 - [Official KiTS23 GitHub repository](https://github.com/neheller/kits23)
