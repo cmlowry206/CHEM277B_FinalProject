@@ -209,13 +209,16 @@ def prepare_inputs(pairs, min_clip=-54, max_clip=242, normalize=True, *, image_d
     return cases
 
 def augment_sample(x, y, rng):
+    """Augment one extra tumor sample with a quarter-turn and brightness shift.
+    """
 
-    # rotate randomly between -10 and 10 degrees
+    # Rotate the image and mask together by either -90° or +90°.
     direction = rng.choice([-1, 1])
     x = np.rot90(x, k=direction, axes=(0, 1))
     y = np.rot90(y, k=direction, axes=(0, 1))
 
-    # adjust brightness randomly (between -0.05 and 0.01)
+    # Apply the same random brightness offset, sampled from [-0.05, 0.05], to every image channel.
+    # Clip the normalized intensities to [0, 1].
     x = np.clip(x + rng.uniform(-0.05, 0.05), 0, 1)
 
     return x, y
@@ -233,7 +236,7 @@ def make_dataset(
 
     Training sampling:
     - Include all original slices containing foreground.
-    - Repeat tumor-containing slices according to tumor_repeat.
+    - Keep each original tumor-containing slice unchanged and augment only its extra copies.
     - Randomly sample additional background-only slices.
     - Shuffle the samples using the base seed and epoch number.
 
@@ -255,6 +258,8 @@ def make_dataset(
         CT intensity clipping bounds.
     normalize : bool
         Whether to normalize clipped images.
+        Keep enabled when augmenting tumor copies.
+        The brightness adjustment assumes intensities are in [0, 1].
     neg_per_pos : float
         Number of sampled negative slices relative to positives.
     tumor_repeat : int
@@ -352,6 +357,7 @@ def make_dataset(
             order = ([(k, False) for k in pos_idx] +
                      [(k, True) for k in extra_tumor] +
                      [(k, False) for k in chosen_neg])
+
             epoch_rng.shuffle(order)
 
         else:
